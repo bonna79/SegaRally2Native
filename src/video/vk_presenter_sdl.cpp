@@ -104,6 +104,28 @@ bool load_vulkan_library() {
     namespace fs = std::filesystem;
     std::error_code ec;
 #if defined(__APPLE__)
+    // A self-contained SegaRally2.app (build.sh) brings its own loader and
+    // drivers in Contents/Frameworks: those first, so it runs the same on a
+    // Mac without the Vulkan SDK (SDL_GetBasePath: Contents/Resources/)
+    if (const char* base = SDL_GetBasePath()) {
+        fs::path frameworks = fs::path(base) / ".." / "Frameworks";
+        fs::path loader = frameworks / "libvulkan.1.dylib";
+        if (fs::exists(loader, ec)) {
+            const bool named = getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES");
+            std::vector<std::string> icds;
+            if (!named) {
+                for (const auto& e : fs::directory_iterator(frameworks / "share" / "vulkan" / "icd.d", ec))
+                    if (e.path().extension() == ".json") icds.push_back(e.path().string());
+                std::sort(icds.begin(), icds.end(), driver_first);
+                if (!icds.empty()) setenv("VK_DRIVER_FILES", icds.front().c_str(), 1), setenv("VK_ICD_FILENAMES", icds.front().c_str(), 1);
+            }
+            if (SDL_Vulkan_LoadLibrary(loader.c_str())) {
+                printf("[vulkan] the app's own loader%s%s\n", icds.empty() ? "" : ", driver ", icds.empty() ? "" : icds.front().c_str());
+                return true;
+            }
+            if (!named) unsetenv("VK_DRIVER_FILES"), unsetenv("VK_ICD_FILENAMES");
+        }
+    }
     // The system's loader (the SDK installed globally) finds every driver it
     // has, and the game took the first one listed: MoltenVK. Name the
     // preferred one of /usr/local's drivers to it, as for an unpacked SDK below
