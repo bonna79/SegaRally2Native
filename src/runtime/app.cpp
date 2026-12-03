@@ -41,6 +41,9 @@
 #include "runtime.h"
 #include "stats.h"
 #include "wheel.h"
+#ifndef _WIN32
+#include "../platform/console_mode.h"
+#endif
 #include "../audio/sound_board.h"
 #include "../ui/achievement_toast.h"
 #include "../ui/frontend.h"
@@ -331,6 +334,9 @@ static void apply_picture_options(R3DRenderer& renderer, const Options& o) {
 }
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    console_app_folder_setup();   // run from SegaRally2.app: into its folder of files
+#endif
     attach_parent_console();
     setvbuf(stdout, nullptr, _IONBF, 0);   // keep logs even if the process dies
     // The menus (and the settings they save) are left out of test runs, so
@@ -726,6 +732,9 @@ int main(int argc, char** argv) {
         g_max_fps = s.max_fps;
         g_background_fps = s.background_fps;
         presenter.set_vsync(s.vsync);
+#ifndef _WIN32
+        if (console_mode() && s.display_mode == 0) s.display_mode = 1;   // the console mode: full screen (borderless)
+#endif
         if (s.display_mode != 0 || (s.res_w > 0 && s.res_h > 0)) presenter.set_mode(s.display_mode, s.res_w, s.res_h);
         // the logo first (not when a debugging aid drives the menu)
         // ARCADE ORIGINAL: no logo, no main menu: the game from its SEGA logo
@@ -1175,6 +1184,9 @@ int main(int argc, char** argv) {
         }
         double window_from = qpc_seconds();
         if (!presenter.pump()) break;
+#ifndef _WIN32
+        if (console_mode() && console_quit_combo()) presenter.close();   // BACK + START held 3 s
+#endif
         double loop_from = qpc_seconds();
         parts = LoopParts{};
         parts.wait = window_from - wait_from;
@@ -2173,5 +2185,8 @@ int main(int argc, char** argv) {
         ExitProcess(0);
     }
     console_prompt();
+#ifndef _WIN32
+    console_after_quit();   // the console mode: shut the Mac down
+#endif
     ExitProcess(0);
 }

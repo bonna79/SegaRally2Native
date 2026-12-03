@@ -20,3 +20,5 @@ third_party/menu/
 
 # macOS/Linux build (build.sh)
 /SegaRally2
+/SegaRally2.app/
+/run.log

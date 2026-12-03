@@ -7,6 +7,11 @@
 #   ./build.sh --check                 no ROM: compiles the game's own sources
 #                                      and runs the tests (portability check, CI)
 #
+# On macOS it also makes SegaRally2.app here, self-contained (the game, its
+# files and the Vulkan drivers): double-click it, put it in the Dock or copy it
+# to /Applications. Saves: ~/Library/Application Support/SegaRally2Native.
+# tools/macos/console_mode.sh makes the Mac start straight into it.
+#
 # Needs: a C++20 compiler (Xcode Command Line Tools on macOS: xcode-select
 # --install), CMake 3.20+, Python 3.10+, curl; Ninja if there is one. To run
 # the game on macOS, the Vulkan loader with MoltenVK or KosmicKrisp (LunarG
@@ -96,6 +101,100 @@ if [ -f "$BUILD_DIR/SegaRally2" ]; then
     cp -f "$BUILD_DIR/SegaRally2" ./SegaRally2
 fi
 
+# macOS: SegaRally2.app, self-contained: the game, its files (data/ with the
+# ROM, res/, textures/, fonts) and the Vulkan loader and drivers of the SDK.
+# It runs on a Mac without the SDK or this folder (console_mode.h); saves go
+# to ~/Library/Application Support/SegaRally2Native. It holds your ROM: keep
+# it for yourself
+vulkan_sdk_root() {   # lib/libvulkan.1.dylib and share/vulkan/icd.d under it
+    local d
+    for d in "${VULKAN_SDK:-}" $(ls -d "$HOME"/VulkanSDK/*/macOS 2>/dev/null | sort -V -r) /usr/local /opt/homebrew; do
+        [ -n "$d" ] && [ -f "$d/lib/libvulkan.1.dylib" ] && [ -d "$d/share/vulkan/icd.d" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+make_app() {
+    local app=SegaRally2.app c
+    c="$app/Contents"
+    rm -rf "$app"
+    mkdir -p "$c/MacOS" "$c/Resources/third_party" "$c/Frameworks/share/vulkan/icd.d"
+    cat > "$c/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>SegaRally2</string>
+    <key>CFBundleIdentifier</key><string>local.segarally2native</string>
+    <key>CFBundleName</key><string>Sega Rally 2</string>
+    <key>CFBundleDisplayName</key><string>Sega Rally 2</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleIconFile</key><string>app</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
+</dict>
+</plist>
+PLIST
+    cp -f ./SegaRally2 "$c/MacOS/SegaRally2"
+    # The game's files (cp -c: a copy-on-write clone on APFS, no extra space)
+    local f
+    for f in data res textures third_party/fonts third_party/menu; do
+        [ -e "$f" ] || continue
+        cp -cR "$f" "$c/Resources/$f" 2>/dev/null || cp -R "$f" "$c/Resources/$f"
+    done
+    # The Vulkan loader and the drivers (KosmicKrisp, MoltenVK), each driver's
+    # manifest pointing at its library next to the loader
+    local sdk
+    if sdk="$(vulkan_sdk_root)"; then
+        cp -L "$sdk/lib/libvulkan.1.dylib" "$c/Frameworks/"
+        "$PY" - "$sdk/share/vulkan/icd.d" "$c/Frameworks" <<'PYICD' || echo "      (the Vulkan drivers could not be copied: the app uses the SDK's)"
+import json, os, shutil, sys
+icd_dir, fw = sys.argv[1], sys.argv[2]
+for name in sorted(os.listdir(icd_dir)):
+    if not name.endswith(".json") or not any(k in name.lower() for k in ("kosmickrisp", "moltenvk")):
+        continue
+    path = os.path.join(icd_dir, name)
+    with open(path) as fp:
+        manifest = json.load(fp)
+    lib = manifest.get("ICD", {}).get("library_path", "")
+    src = lib if os.path.isabs(lib) else os.path.normpath(os.path.join(icd_dir, lib))
+    if not os.path.isfile(src):
+        print(f"      {name}: {src} not found, left out")
+        continue
+    shutil.copy2(os.path.realpath(src), os.path.join(fw, os.path.basename(src)))
+    manifest["ICD"]["library_path"] = "../../../" + os.path.basename(src)   # Frameworks/share/vulkan/icd.d -> Frameworks
+    with open(os.path.join(fw, "share", "vulkan", "icd.d", name), "w") as fp:
+        json.dump(manifest, fp, indent=4)
+    print(f"      Vulkan driver {name}")
+PYICD
+        # Libraries outside the system that the copied ones need (and the app lacks)
+        local dep
+        for f in "$c"/Frameworks/*.dylib; do
+            otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' | while read -r dep; do
+                case "$dep" in /usr/lib/*|/System/*) continue ;; esac
+                [ "$(basename "$dep")" = "$(basename "$f")" ] && continue
+                [ -e "$c/Frameworks/$(basename "$dep")" ] && continue
+                echo "      warning: $(basename "$f") needs $dep, not in the app"
+            done
+        done
+    else
+        echo "      (no Vulkan SDK found: the app will use the one installed on the Mac)"
+    fi
+    if command -v sips >/dev/null 2>&1; then   # the icon from res/app.ico
+        sips -s format icns res/app.ico --out "$c/Resources/app.icns" >/dev/null 2>&1 || rm -f "$c/Resources/app.icns"
+    fi
+    # Signed again as a whole (ad hoc): the copied libraries keep working inside it
+    if command -v codesign >/dev/null 2>&1; then
+        codesign --force --deep --sign - "$app" >/dev/null 2>&1 || echo "      (codesign failed: the app may not start)"
+    fi
+    touch "$app"   # Finder picks up the new bundle
+}
+if [ "$(uname)" = "Darwin" ] && [ "$CHECK_ONLY" = 0 ] && [ -f ./SegaRally2 ]; then
+    make_app || echo "Warning: SegaRally2.app could not be made (./SegaRally2 still works)."
+fi
+
 TESTS_OK=1
 cmake --build "$BUILD_DIR" -j "$JOBS" || TESTS_OK=0
 if [ "$TESTS_OK" = 1 ]; then
@@ -104,6 +203,7 @@ fi
 echo
 if [ -f ./SegaRally2 ] && [ "$CHECK_ONLY" = 0 ]; then
     echo "Done: ./SegaRally2"
+    [ -d SegaRally2.app ] && echo "      SegaRally2.app: double-click it to play (it can be copied to /Applications)"
 else
     echo "Done: compile check (no game linked without a ROM)"
 fi
