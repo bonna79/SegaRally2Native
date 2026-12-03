@@ -79,13 +79,52 @@ bool SDLCALL watch_events(void*, SDL_Event* e) {
 // The Vulkan loader. SDL looks in the system's places (macOS: /usr/local/lib,
 // where the LunarG SDK's "System Global Installation" puts it). Without that,
 // the SDK where it was unpacked ($VULKAN_SDK, else the newest ~/VulkanSDK/*),
-// Homebrew's, or one next to the game; its drivers (MoltenVK) are named to the
-// loader unless VK_DRIVER_FILES / VK_ICD_FILENAMES already are. Last, MoltenVK
+// Homebrew's, or one next to the game; its drivers (KosmicKrisp first, see
+// driver_first) are named to the loader unless VK_DRIVER_FILES /
+// VK_ICD_FILENAMES already are. Last, MoltenVK
 // alone (it works without a loader)
+// Which of an SDK's drivers to name first: KosmicKrisp (Mesa) on macOS, which
+// runs the game where MoltenVK faults the GPU (texture pack images in SELECT
+// CAR and the races: "MTLResourceUsage flags mismatch" under Metal's shader
+// validation), then MoltenVK. SR2_DRIVER=moltenvk turns it round
+static bool driver_first(const std::string& a, const std::string& b) {
+    static const bool moltenvk = [] {
+        const char* d = getenv("SR2_DRIVER");
+        return d && SDL_strcasecmp(d, "moltenvk") == 0;
+    }();
+    auto rank = [](const std::string& n) {
+        bool kk = n.find("kosmickrisp") != std::string::npos, mvk = n.find("MoltenVK") != std::string::npos;
+        return moltenvk ? (mvk ? 0 : kk ? 1 : 2) : (kk ? 0 : mvk ? 1 : 2);
+    };
+    return rank(a) != rank(b) ? rank(a) < rank(b) : a < b;
+}
+
 bool load_vulkan_library() {
-    if (SDL_Vulkan_LoadLibrary(nullptr)) return true;
     namespace fs = std::filesystem;
     std::error_code ec;
+#if defined(__APPLE__)
+    // The system's loader (the SDK installed globally) finds every driver it
+    // has, and the game took the first one listed: MoltenVK. Name the
+    // preferred one of /usr/local's drivers to it, as for an unpacked SDK below
+    if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
+        std::vector<std::string> icds;
+        for (const char* dir : {"/usr/local/share/vulkan/icd.d", "/opt/homebrew/share/vulkan/icd.d"})
+            for (const auto& e : fs::directory_iterator(dir, ec))
+                if (e.path().extension() == ".json") icds.push_back(e.path().string());
+        std::sort(icds.begin(), icds.end(), driver_first);
+        if (!icds.empty()) {
+            setenv("VK_DRIVER_FILES", icds.front().c_str(), 1);
+            setenv("VK_ICD_FILENAMES", icds.front().c_str(), 1);
+        }
+        if (SDL_Vulkan_LoadLibrary(nullptr)) {
+            if (!icds.empty()) printf("[vulkan] system loader, driver %s\n", icds.front().c_str());
+            return true;
+        }
+        unsetenv("VK_DRIVER_FILES");
+        unsetenv("VK_ICD_FILENAMES");
+    } else
+#endif
+    if (SDL_Vulkan_LoadLibrary(nullptr)) return true;
     std::vector<fs::path> roots;   // each with lib/ and share/vulkan/icd.d/
     if (const char* sdk = getenv("VULKAN_SDK"); sdk && *sdk) roots.push_back(sdk);
     if (const char* home = getenv("HOME"); home && *home) {
@@ -121,14 +160,11 @@ bool load_vulkan_library() {
             for (const char* name : loader_names) {
                 fs::path loader = lib / name;
                 if (!fs::exists(loader, ec)) continue;
-                if (!drivers_named) {   // the drivers that came with it, MoltenVK first
+                if (!drivers_named) {   // the drivers that came with it, the preferred one first
                     std::vector<std::string> icds;
                     for (const auto& e : fs::directory_iterator(root / "share" / "vulkan" / "icd.d", ec))
                         if (e.path().extension() == ".json") icds.push_back(e.path().string());
-                    std::sort(icds.begin(), icds.end(), [](const std::string& a, const std::string& b) {
-                        bool ma = a.find("MoltenVK") != std::string::npos, mb = b.find("MoltenVK") != std::string::npos;
-                        return ma != mb ? ma : a < b;
-                    });
+                    std::sort(icds.begin(), icds.end(), driver_first);
                     if (!icds.empty()) setenv("VK_DRIVER_FILES", icds.front().c_str(), 1), setenv("VK_ICD_FILENAMES", icds.front().c_str(), 1);
                 }
                 if (SDL_Vulkan_LoadLibrary(loader.c_str())) {
