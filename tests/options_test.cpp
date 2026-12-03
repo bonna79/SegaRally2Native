@@ -32,7 +32,11 @@ int main() {
     {   // defaults
         Options o;
         CHECK(parse(o, {}));
+#ifdef _WIN32
         CHECK(o.msaa == 4 && !o.dlaa && o.aniso == 8 && near(o.bloom, 1) && near(o.ao, 1) && near(o.haze, 1));
+#else   // lighter defaults outside Windows (options.h)
+        CHECK(o.msaa == 4 && !o.dlaa && o.aniso == 4 && near(o.bloom, 1) && near(o.ao, 0) && near(o.haze, 1));
+#endif
         CHECK(near(o.saturation, 1.0f) && o.frame_limit == INT32_MAX && !o.headless);
         CHECK(o.hdr && o.sun && o.shadows && o.menu && o.data_dir == "data" && o.rom_zip.empty());
     }
