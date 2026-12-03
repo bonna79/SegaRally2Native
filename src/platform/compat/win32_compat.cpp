@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -645,6 +646,26 @@ BOOL FindClose(HANDLE h) {
 }
 
 // ---- Sound ------------------------------------------------------------------
-// The achievement chime. TODO (port step 3, audio): play the WAV through an
-// SDL audio stream (audio_out_sdl.cpp); until then it stays silent
-BOOL PlaySoundW(LPCWSTR, HMODULE, DWORD) { return TRUE; }
+// The achievement chime: a WAV in memory (SND_MEMORY), played once through
+// its own SDL audio stream, on top of the game's sound; nullptr stops it
+BOOL PlaySoundW(LPCWSTR sound, HMODULE, DWORD flags) {
+    static std::mutex m;
+    static SDL_AudioStream* stream = nullptr;
+    std::lock_guard<std::mutex> lock(m);
+    if (stream) SDL_DestroyAudioStream(stream), stream = nullptr;
+    if (!sound) return TRUE;
+    if (!(flags & SND_MEMORY)) return FALSE;   // (only in-memory sounds are played by the game)
+    const auto* riff = reinterpret_cast<const uint8_t*>(sound);
+    if (memcmp(riff, "RIFF", 4) != 0) return FALSE;
+    size_t size = 8 + (size_t(riff[4]) | size_t(riff[5]) << 8 | size_t(riff[6]) << 16 | size_t(riff[7]) << 24);
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return FALSE;
+    SDL_AudioSpec spec{};
+    Uint8* pcm = nullptr;
+    Uint32 len = 0;
+    if (!SDL_LoadWAV_IO(SDL_IOFromConstMem(riff, size), true, &spec, &pcm, &len)) return FALSE;
+    stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    bool ok = stream && SDL_PutAudioStreamData(stream, pcm, int(len)) && SDL_FlushAudioStream(stream) &&
+              SDL_ResumeAudioStreamDevice(stream);
+    SDL_free(pcm);
+    return ok;
+}
