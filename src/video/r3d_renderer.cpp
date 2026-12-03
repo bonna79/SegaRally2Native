@@ -69,14 +69,14 @@ struct AtmosphereUniform {
 // ground at a fine texel (at 220 units and 2048 texels the shadows without
 // ray tracing were blotchy and thin ones vanished)
 constexpr uint32_t SHADOW_SIZE_DEFAULT = 4096;   // shadow map, square
-// Off Windows the map is 2048 by default: on an Apple GPU (KosmicKrisp) the
+// Off Windows the map is 1024 by default: on an Apple GPU (KosmicKrisp) the
 // 4096 map's pass took 5-8 ms of an image's 18-21 in the races, the most of
-// any. SR2_SHADOW_SIZE=512..8192 chooses it (a power of two; off Windows)
+// any (2048: ~3 ms, 1024: ~1.4 ms). SR2_SHADOW_SIZE=512..8192 chooses it (a power of two; off Windows)
 static uint32_t shadow_size() {
     static const uint32_t size = [] {
         uint32_t s = SHADOW_SIZE_DEFAULT;
 #ifndef _WIN32
-        s = 2048;
+        s = 1024;
         if (const char* e = getenv("SR2_SHADOW_SIZE")) {
             uint32_t want = uint32_t(atoi(e));
             if (want >= 512 && want <= 8192 && (want & (want - 1)) == 0) s = want;
@@ -2446,15 +2446,28 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     f.cmd = cmd;
     f.extent = extent;
     f.lay = compute_layout(float(extent.width), float(extent.height), max_aspect_, px_aspect_);
-    f.up_w = std::max(1u, uint32_t(f.lay.view_w * f.lay.scale * f.lay.px_aspect * supersample_));
-    f.up_h = std::max(1u, uint32_t(SCREEN_H * f.lay.scale * supersample_));
+    float scale3d = supersample_;
+#ifndef _WIN32
+    // Outside Windows, at RENDER SCALE 100% the 3D is drawn at no more than
+    // about 1440x810 pixels (75% at 1080p, an M2 Pro's steady 60 Hz), and
+    // scaled up; the menus and the HUD stay at the window's resolution.
+    // SR2_FULL_SCALE=1 draws it at the full size
+    static const bool full_scale = getenv("SR2_FULL_SCALE") != nullptr;
+    if (supersample_ == 1.0f && !full_scale) {
+        constexpr float BUDGET = 1440.0f * 810.0f;
+        float pixels = f.lay.view_w * f.lay.scale * f.lay.px_aspect * SCREEN_H * f.lay.scale;
+        if (pixels > BUDGET * 1.05f) scale3d = std::sqrt(BUDGET / pixels);
+    }
+#endif
+    f.up_w = std::max(1u, uint32_t(f.lay.view_w * f.lay.scale * f.lay.px_aspect * scale3d));
+    f.up_h = std::max(1u, uint32_t(SCREEN_H * f.lay.scale * scale3d));
     f.full_w = upscale_ > 1.0f ? std::max(1u, uint32_t(float(f.up_w) / upscale_ + 0.5f)) : f.up_w;
     f.full_h = upscale_ > 1.0f ? std::max(1u, uint32_t(float(f.up_h) / upscale_ + 0.5f)) : f.up_h;
     {   // (once per size: the 3D's own resolution, RENDER SCALE / --scale)
         static uint32_t logged_w = 0, logged_h = 0;
         if (f.full_w != logged_w || f.full_h != logged_h) {
             logged_w = f.full_w, logged_h = f.full_h;
-            printf("[video] 3D drawn at %ux%u (scale %.2f)\n", f.full_w, f.full_h, supersample_);
+            printf("[video] 3D drawn at %ux%u (scale %.2f)\n", f.full_w, f.full_h, scale3d);
         }
     }
     ensure_targets(f.full_w, f.full_h, f.up_w, f.up_h);

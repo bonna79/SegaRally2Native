@@ -25,7 +25,11 @@ struct FrontendSettings {
     bool aa_saved = false;   // load() found it in the file (not there on the first run: chosen then for the GPU and the screen, app.cpp)
     bool haze = true;  // distance haze
     int bloom = 2;     // glow around bright things: 0 off, 1 low, 2 medium, 3 high
+#ifdef _WIN32
     bool ao = true;    // ambient occlusion
+#else
+    bool ao = false;   // ambient occlusion (off by default outside Windows: ~2-4 ms on an M2 Pro)
+#endif
     bool sun = true;   // a stronger, warmer sunlight in clear outdoor scenes
     bool shadows = true;   // sun shadows
     bool car_probes = true;    // the cars darken in the shade: light probes on them (with the sun shadows)

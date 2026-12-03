@@ -37,7 +37,11 @@ struct Options {
     int dlss = 0;                    // --aa dlss*: 0 none (DLAA), 1 QUALITY, 2 BALANCED, 3 PERFORMANCE, 4 ULTRA PERFORMANCE
                                      // (the 3D drawn smaller and upscaled)
     int dlss_model = 0;              // --dlss-model: 0 auto, 1 K, 2 M, 3 L
+#ifdef _WIN32
     int aniso = 8;                   // --aniso: anisotropic taps (0 = no mipmaps, original look)
+#else
+    int aniso = 4;                   // --aniso (4 outside Windows: the 3D pass's main cost on Apple GPUs)
+#endif
     float max_aspect = 16.0f / 9.0f; // --aspect: widest 3D view (4:3 = original)
     float pixel_aspect = 1.0f;       // the picture's pixels this much wider than tall (every ASPECT: 1.032,
                                      // the cabinet's 496x384 on a 4:3 monitor; --aspect: 1, square)
@@ -55,7 +59,11 @@ struct Options {
     bool dump_textures = false;      // --dump-textures: write new textures to out/textures
     float light_gain = 1.0f;         // --light-gain: light multiplier on the sun and the ambient
     float bloom = 1;                 // --bloom [N] / --no-bloom: glow around bright things
+#ifdef _WIN32
     float ao = 1;                    // --ao [N] / --no-ao: ambient occlusion (up to 1)
+#else
+    float ao = 0;                    // --ao [N] / --no-ao (off by default outside Windows)
+#endif
     float haze = 1;                  // --haze [N] / --no-haze: distance haze that hides the draw distance
     float saturation = 1.0f;         // --saturation: colour saturation (1 = original, the arcade's bright colours)
     float gamma = 1;                 // --gamma: 1 = original, higher = brighter
