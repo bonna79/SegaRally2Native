@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,83 @@ bool SDLCALL watch_events(void*, SDL_Event* e) {
         break;
     }
     return true;
+}
+
+// The Vulkan loader. SDL looks in the system's places (macOS: /usr/local/lib,
+// where the LunarG SDK's "System Global Installation" puts it). Without that,
+// the SDK where it was unpacked ($VULKAN_SDK, else the newest ~/VulkanSDK/*),
+// Homebrew's, or one next to the game; its drivers (MoltenVK) are named to the
+// loader unless VK_DRIVER_FILES / VK_ICD_FILENAMES already are. Last, MoltenVK
+// alone (it works without a loader)
+bool load_vulkan_library() {
+    if (SDL_Vulkan_LoadLibrary(nullptr)) return true;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<fs::path> roots;   // each with lib/ and share/vulkan/icd.d/
+    if (const char* sdk = getenv("VULKAN_SDK"); sdk && *sdk) roots.push_back(sdk);
+    if (const char* home = getenv("HOME"); home && *home) {
+        std::vector<fs::path> versions;
+        for (const auto& e : fs::directory_iterator(fs::path(home) / "VulkanSDK", ec)) versions.push_back(e.path());
+        std::sort(versions.begin(), versions.end(), [](const fs::path& a, const fs::path& b) {
+            auto parts = [](const std::string& v) {   // "1.4.363.1" -> {1, 4, 363, 1}
+                std::vector<long> n;
+                for (const char* p = v.c_str(); *p;)
+                    if (*p >= '0' && *p <= '9') n.push_back(strtol(p, const_cast<char**>(&p), 10));
+                    else p++;
+                return n;
+            };
+            return parts(a.filename().string()) > parts(b.filename().string());   // newest first
+        });
+        for (const fs::path& v : versions) roots.push_back(v / "macOS"), roots.push_back(v / "x86_64");
+    }
+    if (const char* base = SDL_GetBasePath()) {   // next to the game (and an app's Frameworks)
+        roots.push_back(base);
+        roots.push_back(fs::path(base) / ".." / "Frameworks");
+    }
+    for (const char* prefix : {"/opt/homebrew", "/usr/local", "/usr"}) roots.push_back(prefix);
+#if defined(__APPLE__)
+    const char* loader_names[] = {"libvulkan.1.dylib", "libvulkan.dylib"};
+    const char* moltenvk = "libMoltenVK.dylib";
+#else
+    const char* loader_names[] = {"libvulkan.so.1", "libvulkan.so"};
+    const char* moltenvk = nullptr;
+#endif
+    const bool drivers_named = getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES");
+    for (const fs::path& root : roots) {
+        for (const fs::path& lib : {root / "lib", root}) {
+            for (const char* name : loader_names) {
+                fs::path loader = lib / name;
+                if (!fs::exists(loader, ec)) continue;
+                if (!drivers_named) {   // the drivers that came with it, MoltenVK first
+                    std::vector<std::string> icds;
+                    for (const auto& e : fs::directory_iterator(root / "share" / "vulkan" / "icd.d", ec))
+                        if (e.path().extension() == ".json") icds.push_back(e.path().string());
+                    std::sort(icds.begin(), icds.end(), [](const std::string& a, const std::string& b) {
+                        bool ma = a.find("MoltenVK") != std::string::npos, mb = b.find("MoltenVK") != std::string::npos;
+                        return ma != mb ? ma : a < b;
+                    });
+                    if (!icds.empty()) setenv("VK_DRIVER_FILES", icds.front().c_str(), 1), setenv("VK_ICD_FILENAMES", icds.front().c_str(), 1);
+                }
+                if (SDL_Vulkan_LoadLibrary(loader.c_str())) {
+                    printf("[vulkan] loader %s%s%s\n", loader.c_str(), getenv("VK_DRIVER_FILES") ? ", driver " : "",
+                           getenv("VK_DRIVER_FILES") ? getenv("VK_DRIVER_FILES") : "");
+                    return true;
+                }
+                if (!drivers_named) unsetenv("VK_DRIVER_FILES"), unsetenv("VK_ICD_FILENAMES");
+            }
+        }
+    }
+    for (const fs::path& root : roots) {
+        if (!moltenvk) break;
+        for (const fs::path& lib : {root / "lib", root}) {
+            fs::path mvk = lib / moltenvk;
+            if (fs::exists(mvk, ec) && SDL_Vulkan_LoadLibrary(mvk.c_str())) {
+                printf("[vulkan] MoltenVK without a loader: %s\n", mvk.c_str());
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 }  // namespace
@@ -321,7 +399,7 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
         return false;
     }
     // The Vulkan loader (macOS: libvulkan, else MoltenVK directly) for volk
-    if (!SDL_Vulkan_LoadLibrary(nullptr)) {
+    if (!load_vulkan_library()) {
         fprintf(stderr, "[vulkan] no Vulkan loader: %s (macOS: install the LunarG Vulkan SDK)\n", SDL_GetError());
         return false;
     }
