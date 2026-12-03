@@ -461,6 +461,8 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
         SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     }
     SDL_ShowWindow(win);
+    // started from a terminal the game is not the active app, so pad and keys went elsewhere
+    if (!background) SDL_RaiseWindow(win);
     SDL_HideCursor();   // the renderer draws its own crosshair (menus ask for the arrow)
     hwnd_ = reinterpret_cast<HWND>(win);
     g_window_id = SDL_GetWindowID(win);

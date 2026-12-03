@@ -68,7 +68,26 @@ struct AtmosphereUniform {
 // The cars, stands and poles are a few units big, so the map covers little
 // ground at a fine texel (at 220 units and 2048 texels the shadows without
 // ray tracing were blotchy and thin ones vanished)
-constexpr uint32_t SHADOW_SIZE = 4096;   // shadow map, square
+constexpr uint32_t SHADOW_SIZE_DEFAULT = 4096;   // shadow map, square
+// Off Windows the map is 2048 by default: on an Apple GPU (KosmicKrisp) the
+// 4096 map's pass took 5-8 ms of an image's 18-21 in the races, the most of
+// any. SR2_SHADOW_SIZE=512..8192 chooses it (a power of two; off Windows)
+static uint32_t shadow_size() {
+    static const uint32_t size = [] {
+        uint32_t s = SHADOW_SIZE_DEFAULT;
+#ifndef _WIN32
+        s = 2048;
+        if (const char* e = getenv("SR2_SHADOW_SIZE")) {
+            uint32_t want = uint32_t(atoi(e));
+            if (want >= 512 && want <= 8192 && (want & (want - 1)) == 0) s = want;
+        }
+        printf("[video] sun shadow map %ux%u\n", s, s);
+#endif
+        return s;
+    }();
+    return size;
+}
+#define SHADOW_SIZE shadow_size()
 constexpr float SHADOW_RANGE = 100.0f;   // how far in front of the camera shadows are drawn (view units)
 // The shadow map's casters include the world's polygons turned away from the
 // camera (R3DScene::backs), as the traced shadows' do: left out, about half
