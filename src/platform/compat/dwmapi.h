@@ -1,6 +1,9 @@
 // macOS/Linux port: <dwmapi.h>. There is no DWM: DwmGetCompositionTimingInfo
-// fails, and the game's DisplayClock (app.cpp) keeps its own estimate of the
-// refresh, as it already does on Windows when DWM does not answer
+// gives the refresh period of the game window's display (SDL's display mode)
+// but no real vblank (a fixed phase), and fails when the rate is unknown; the
+// game's DisplayClock (app.cpp) then keeps its own estimate. (That estimate
+// follows how often its own loop goes round, which it also paces itself: a
+// slow moment can leave it at half the refresh rate for good)
 #pragma once
 #include <windows.h>
 
@@ -16,5 +19,5 @@ typedef struct _DWM_TIMING_INFO {
     QPC_TIME qpcCompose;
     ULONGLONG cFrame;
 } DWM_TIMING_INFO;
-inline HRESULT DwmGetCompositionTimingInfo(HWND, DWM_TIMING_INFO*) { return E_NOTIMPL; }
+HRESULT DwmGetCompositionTimingInfo(HWND, DWM_TIMING_INFO* info);   // win32_compat.cpp
 inline HRESULT DwmFlush() { return E_NOTIMPL; }

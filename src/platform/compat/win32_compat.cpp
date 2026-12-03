@@ -3,6 +3,7 @@
 // ui_draw_stb.cpp, next to the rasteriser that uses them.
 #include <windows.h>
 #include <mmsystem.h>
+#include <dwmapi.h>
 
 #include <SDL3/SDL.h>
 
@@ -367,6 +368,43 @@ BOOL QueryPerformanceCounter(LARGE_INTEGER* count) {
 BOOL QueryPerformanceFrequency(LARGE_INTEGER* freq) {
     freq->QuadPart = 1000000000LL;
     return TRUE;
+}
+
+// The refresh period of the display the game window is on (the first window;
+// else the primary display), looked at again every second. No vblank time is
+// known: a fixed phase, so the images still go out one refresh apart
+HRESULT DwmGetCompositionTimingInfo(HWND, DWM_TIMING_INFO* info) {
+    static std::mutex m;
+    static double rate = 0;
+    static int64_t checked = 0;
+    static bool known = false;
+    std::lock_guard<std::mutex> lock(m);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!known || now.QuadPart - checked > 1000000000LL) {
+        known = true;
+        checked = now.QuadPart;
+        SDL_DisplayID id = 0;
+        int n = 0;
+        if (SDL_Window** windows = SDL_GetWindows(&n)) {
+            if (n > 0) id = SDL_GetDisplayForWindow(windows[0]);
+            SDL_free(windows);
+        }
+        if (!id) id = SDL_GetPrimaryDisplay();
+        const SDL_DisplayMode* mode = id ? SDL_GetCurrentDisplayMode(id) : nullptr;
+        rate = mode && mode->refresh_rate >= 20 && mode->refresh_rate <= 500 ? double(mode->refresh_rate) : 0;
+    }
+    if (!info || rate <= 0) return E_NOTIMPL;
+    const ULONGLONG period = ULONGLONG(std::llround(1e9 / rate));
+    info->rateRefresh.uiNumerator = uint32_t(std::llround(rate * 1000));
+    info->rateRefresh.uiDenominator = 1000;
+    info->qpcRefreshPeriod = period;
+    info->rateCompose.uiNumerator = info->rateRefresh.uiNumerator;
+    info->rateCompose.uiDenominator = 1000;
+    info->qpcVBlank = ULONGLONG(now.QuadPart) / period * period;
+    info->cRefresh = ULONGLONG(now.QuadPart) / period;
+    info->qpcCompose = info->qpcVBlank;
+    return S_OK;
 }
 
 ULONGLONG GetTickCount64() {
