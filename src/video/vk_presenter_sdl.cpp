@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -509,11 +510,32 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
     std::vector<VkPhysicalDevice> gpus(n);
     vkEnumeratePhysicalDevices(instance_, &n, gpus.data());
     int best_score = -1;
+    std::string driver_name;   // (of the GPU chosen)
     for (auto g : gpus) {
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(g, &p);
-        printf("[vulkan] %s: Vulkan %u.%u\n", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion));
+        // The driver behind it: the same Apple GPU is listed once per driver
+        // (MoltenVK, KosmicKrisp) when the SDK's loader finds both
+        VkPhysicalDeviceDriverProperties dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        if (p.apiVersion >= VK_API_VERSION_1_2) {
+            p2.pNext = &dp;
+            vkGetPhysicalDeviceProperties2(g, &p2);
+        }
+        printf("[vulkan] %s: Vulkan %u.%u (%s)\n", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
+               VK_API_VERSION_MINOR(p.apiVersion), dp.driverName[0] ? dp.driverName : "driver ?");
         if (p.apiVersion < VK_API_VERSION_1_3) continue;
+        // KosmicKrisp before MoltenVK (load_vulkan_library: MoltenVK faults the GPU
+        // on the texture pack); SR2_DRIVER=moltenvk the other way round
+        int driver_pref = 0;
+        {
+            std::string name = dp.driverName;
+            for (char& c : name) c = char(std::tolower((unsigned char)c));
+            const char* want = getenv("SR2_DRIVER");
+            bool mvk_first = want && SDL_strcasecmp(want, "moltenvk") == 0;
+            if (name.find("kosmickrisp") != std::string::npos) driver_pref = mvk_first ? 1 : 2;
+            else if (name.find("moltenvk") != std::string::npos) driver_pref = mvk_first ? 2 : 1;
+        }
         uint32_t qn = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qs(qn);
@@ -522,12 +544,13 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
             VkBool32 present = VK_FALSE;
             vkGetPhysicalDeviceSurfaceSupportKHR(g, q, surface_, &present);
             if (!(qs[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !present) continue;
-            int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
+            int score = (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1) * 10 + driver_pref;
             if (score > best_score) {
                 best_score = score;
                 gpu_ = g;
                 queue_family_ = q;
                 device_name_ = p.deviceName;
+                driver_name = dp.driverName;
             }
             break;
         }
@@ -536,6 +559,7 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
         fprintf(stderr, "[vulkan] no GPU with Vulkan 1.3 that can present to the window\n");
         return false;
     }
+    printf("[vulkan] using %s (%s)\n", device_name_.c_str(), driver_name.empty() ? "driver ?" : driver_name.c_str());
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
