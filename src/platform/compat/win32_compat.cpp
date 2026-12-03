@@ -305,7 +305,24 @@ BOOL ScreenToClient(HWND hwnd, LPPOINT p) {
 
 BOOL SetWindowTextA(HWND hwnd, LPCSTR text) { return hwnd && SDL_SetWindowTitle(sdl(hwnd), text ? text : ""); }
 
-HWND GetForegroundWindow() { return reinterpret_cast<HWND>(SDL_GetKeyboardFocus()); }
+// The window with the keyboard. Started from a terminal, macOS may leave the
+// terminal active (it no longer lets an app take over on launch): until the
+// game window has had the keyboard once, it counts as the active one, so the
+// pad works and the menus run at full rate without a click on it first
+HWND GetForegroundWindow() {
+    static bool had_focus = false;
+    SDL_Window* focus = SDL_GetKeyboardFocus();
+    if (focus) {
+        had_focus = true;
+        return reinterpret_cast<HWND>(focus);
+    }
+    if (had_focus) return nullptr;
+    int n = 0;
+    SDL_Window** all = SDL_GetWindows(&n);
+    SDL_Window* first = all && n > 0 && !(SDL_GetWindowFlags(all[0]) & SDL_WINDOW_NOT_FOCUSABLE) ? all[0] : nullptr;
+    SDL_free(all);
+    return reinterpret_cast<HWND>(first);
+}
 
 HMONITOR MonitorFromWindow(HWND hwnd, DWORD flags) {
     SDL_DisplayID id = hwnd ? SDL_GetDisplayForWindow(sdl(hwnd)) : 0;
