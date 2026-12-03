@@ -114,5 +114,11 @@ void main() {
         for (int p = 0; p < 5; p++) lit += mapped_sun(points[p] + L * 0.05);
         sun = mix(1.0, lit / 5.0, atm.shadow.x);
     }
+#ifdef PORTABILITY
+    // (a degenerate car box under fast math: a NaN blended into the probe
+    // stays there for good and the car turns black; keep what is stored)
+    uvec2 bits = floatBitsToUint(vec2(sun, sky)) & 0x7F800000u;
+    if (any(equal(bits, uvec2(0x7F800000u)))) discard;
+#endif
     out_probe = vec4(sun, sky, 1.0, box2.y);
 }

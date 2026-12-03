@@ -71,6 +71,13 @@ set(SHADER_DIR ${CMAKE_SOURCE_DIR}/src/video/shaders)
 set(SHADER_OUT ${CMAKE_BINARY_DIR}/shaders)
 file(GLOB SHADER_SOURCES ${SHADER_DIR}/*.vert ${SHADER_DIR}/*.frag ${SHADER_DIR}/*.comp)
 set(SHADER_HEADERS)
+# Off Windows (MoltenVK: Metal compiles the shaders with fast math, and reads
+# outside an image fault the GPU) the shaders keep their light probes finite
+# and their reads in range: PORTABILITY
+set(SHADER_DEFS)
+if(NOT WIN32)
+    set(SHADER_DEFS -DPORTABILITY)
+endif()
 foreach(src ${SHADER_SOURCES})
     get_filename_component(name ${src} NAME)
     string(REPLACE "." "_" var ${name})
@@ -79,7 +86,7 @@ foreach(src ${SHADER_SOURCES})
     # in any of them rebuilds it (no list of includes to keep by hand)
     add_custom_command(OUTPUT ${out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT}
-        COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 --vn spv_${var} --depfile ${out}.d -o ${out} ${src}
+        COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 ${SHADER_DEFS} --vn spv_${var} --depfile ${out}.d -o ${out} ${src}
         DEPENDS ${src} glslang-standalone
         DEPFILE ${out}.d
         COMMENT "Shader ${name}")
@@ -91,7 +98,7 @@ foreach(name r3d ao car_probe)
     set(out ${SHADER_OUT}/${name}_rt.frag.h)
     add_custom_command(OUTPUT ${out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT}
-        COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DRAY_TRACING --vn spv_${name}_rt_frag --depfile ${out}.d -o ${out} ${SHADER_DIR}/${name}.frag
+        COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DRAY_TRACING ${SHADER_DEFS} --vn spv_${name}_rt_frag --depfile ${out}.d -o ${out} ${SHADER_DIR}/${name}.frag
         DEPENDS ${SHADER_DIR}/${name}.frag glslang-standalone
         DEPFILE ${out}.d
         COMMENT "Shader ${name}.frag (ray tracing)")
@@ -101,7 +108,7 @@ endforeach()
 set(out ${SHADER_OUT}/r3d_rt.vert.h)
 add_custom_command(OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT}
-    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DRAY_TRACING --vn spv_r3d_rt_vert --depfile ${out}.d -o ${out} ${SHADER_DIR}/r3d.vert
+    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DRAY_TRACING ${SHADER_DEFS} --vn spv_r3d_rt_vert --depfile ${out}.d -o ${out} ${SHADER_DIR}/r3d.vert
     DEPENDS ${SHADER_DIR}/r3d.vert glslang-standalone
     DEPFILE ${out}.d
     COMMENT "Shader r3d.vert (ray tracing)")
