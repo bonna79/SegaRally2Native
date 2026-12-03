@@ -601,6 +601,13 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     features.pNext = &f13;
     features.features.samplerAnisotropy = have.features.samplerAnisotropy;
+    // Reads past a buffer's end or an image's edge give zeros instead of whatever
+    // is there: Metal has no such guard of its own, and a stray read faults the
+    // GPU (the device lost) where a Windows driver would let it pass
+    features.features.robustBufferAccess = have.features.robustBufferAccess;
+    f13.robustImageAccess = have13.robustImageAccess;
+    printf("[vulkan] robust buffer access %s, robust image access %s\n", have.features.robustBufferAccess ? "on" : "off",
+           have13.robustImageAccess ? "on" : "off");
     // DLAA: the translucent pass blends colour but leaves the motion vectors alone
     // (vk_presenter.cpp: on wherever the GPU has it)
     independent_blend_ = have.features.independentBlend == VK_TRUE;
