@@ -38,6 +38,9 @@ else()
     message(STATUS "build/gen/files.cmake not found (no ROM recompiled yet): the game is not linked")
     set(GEN_SOURCES "")
     set(SR2_HAVE_GEN FALSE)
+    # What runtime.cpp needs of the generated fns.h: the stand-in the Windows
+    # workflow uses (tests/no_rom), so it compiles too
+    set(GEN_DIR ${CMAKE_SOURCE_DIR}/tests/no_rom)
 endif()
 
 # macOS/Linux port: Windows-only headers (windows.h, winsock2.h...) answered by

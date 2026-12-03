@@ -7,6 +7,8 @@
 #include <cstring>
 #ifdef _WIN32
 #include <intrin.h>   // _BitScanReverse: MSVC knows it without this, clang for Windows does not
+#else
+#include <intrin.h>   // macOS/Linux: src/platform/compat/intrin.h (_BitScanReverse, _byteswap_*)
 #endif
 
 union FPR {

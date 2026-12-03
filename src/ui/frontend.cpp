@@ -16,6 +16,9 @@
 
 #include "ui_draw.h"
 #include "../common/clock.h"
+#ifndef _WIN32
+#include "image_io.h"   // png_load (stb_image)
+#endif
 
 namespace {
 
@@ -81,6 +84,7 @@ bool Frontend::init(const std::string& font_dir) {
     return ok;
 }
 
+#ifdef _WIN32
 // Any picture format Windows can read (WIC), as BGRA with straight alpha
 bool Frontend::load_image(const std::wstring& path, std::vector<uint32_t>& px, int& w_out, int& h_out) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -112,6 +116,33 @@ bool Frontend::load_image(const std::wstring& path, std::vector<uint32_t>& px, i
     h_out = int(h);
     return true;
 }
+#else
+// macOS/Linux: PNG or JPEG through stb_image (png_load, image_io_stb.cpp), as BGRA with straight alpha
+bool Frontend::load_image(const std::wstring& path, std::vector<uint32_t>& px, int& w_out, int& h_out) {
+    std::string name;
+    for (wchar_t c : path) {   // (UTF-8)
+        uint32_t u = uint32_t(c);
+        if (u < 0x80) name += char(u);
+        else if (u < 0x800) name += char(0xC0 | (u >> 6)), name += char(0x80 | (u & 0x3F));
+        else name += char(0xE0 | (u >> 12)), name += char(0x80 | ((u >> 6) & 0x3F)), name += char(0x80 | (u & 0x3F));
+    }
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    if (!png_load(name, w, h, rgba) || w <= 0 || h <= 0) {
+        px.clear();
+        w_out = h_out = 0;
+        return false;
+    }
+    px.resize(size_t(w) * h);
+    for (size_t i = 0; i < px.size(); i++) {
+        const uint8_t* p = &rgba[i * 4];
+        px[i] = uint32_t(p[2]) | uint32_t(p[1]) << 8 | uint32_t(p[0]) << 16 | uint32_t(p[3]) << 24;
+    }
+    w_out = w;
+    h_out = h;
+    return true;
+}
+#endif
 
 void Frontend::shutdown() {
     video_.close();

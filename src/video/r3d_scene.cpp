@@ -13,6 +13,8 @@
 #include <unordered_map>
 #ifdef _WIN32
 #include <intrin.h>   // __popcnt: MSVC knows it without this, clang for Windows does not
+#else
+#include <intrin.h>   // macOS/Linux: src/platform/compat/intrin.h (__popcnt)
 #endif
 
 namespace {

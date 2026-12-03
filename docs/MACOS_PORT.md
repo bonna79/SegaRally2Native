@@ -19,14 +19,14 @@ Fork: `bonna79/SegaRally2Native`, branch `macos-port`. Upstream: `snicolast/Sega
 ## Work list
 | # | Area | Files | Non-Windows replacement | Status |
 |---|---|---|---|---|
-| 1 | Build | `CMakeLists.txt`, `build.sh` | non-Windows branch, gen code optional (compile-only without ROM) | CMake done, `build.sh` to do |
-| 2 | Small Win32 APIs | ~15 files | `src/platform/compat/*.h` + `win32_compat.cpp` (POSIX, std::filesystem, std::chrono, pthread, BSD sockets) | to do |
+| 1 | Build | `CMakeLists.txt`, `build.sh` | non-Windows branch, gen code optional (compile-only without ROM) | done (`./build.sh`, `./build.sh --check` without ROM) |
+| 2 | Small Win32 APIs | ~15 files | `src/platform/compat/*.h` + `win32_compat.cpp` (POSIX, std::filesystem, std::chrono, pthread, BSD sockets) | done; GDI declared there, implemented with #7 |
 | 3 | Window + input | `vk_presenter.cpp`, `app.cpp`, `app_input.cpp`, `bindings.cpp` | `vk_presenter_sdl.cpp`; SDL events translated to the `WM_*` messages `input_hook` expects | to do |
 | 4 | Vulkan on macOS | `vk_presenter_sdl.cpp` | portability enumeration, fallback without `present_wait`/`present_id`/DWM timing | to do |
 | 5 | Audio | `audio_out.cpp` (WASAPI) | `audio_out_sdl.cpp` (SDL3 audio stream) | to do |
-| 6 | Images | `image_io.cpp`, WIC in `frontend.cpp` | `image_io_stb.cpp` | to do |
+| 6 | Images | `image_io.cpp`, WIC in `frontend.cpp` | `image_io_stb.cpp` | done (WIC in `frontend.cpp` behind `#ifdef _WIN32`) |
 | 7 | Menu text | `ui_draw.cpp`, `frontend.cpp`, `achievement_toast.cpp` (GDI) | `ui_draw_stb.cpp` (stb_truetype) | to do |
-| 8 | Splash video | `splash_video.cpp` (Media Foundation) | `splash_video_stub.cpp` (skipped), AVFoundation later | to do |
+| 8 | Splash video | `splash_video.cpp` (Media Foundation) | `splash_video_stub.cpp` (skipped), AVFoundation later | stub done |
 | 9 | DLSS | — | `dlss_stub.cpp` (already exists) | done |
 
 Estimate: first build that runs ≈ 2 weeks of work; polished port 3–5 weeks.
