@@ -83,6 +83,17 @@ vec4 xbr(sampler2D layer, vec2 q, ivec2 size) {
     vec2 pos = q * vec2(size);
     ivec2 e0 = ivec2(floor(pos));
     vec2 fp = pos - vec2(e0);
+#ifdef PORTABILITY
+    // The result is a blend of E and its four neighbours: where all five are
+    // clear (most of the screen in a race) it is clear, without the rest
+    {
+        vec4 e = texel(layer, size, e0), n = texel(layer, size, e0 + ivec2(0, -1)), w = texel(layer, size, e0 + ivec2(-1, 0));
+        vec4 r = texel(layer, size, e0 + ivec2(1, 0)), s = texel(layer, size, e0 + ivec2(0, 1));
+        if (all(equal(e, vec4(0.0))) && all(equal(n, vec4(0.0))) && all(equal(w, vec4(0.0))) &&
+            all(equal(r, vec4(0.0))) && all(equal(s, vec4(0.0))))
+            return vec4(0.0);
+    }
+#endif
     //    A1 B1 C1
     // A0 A  B  C  C4
     // D0 D  E  F  F4
@@ -424,13 +435,20 @@ void main() {
         bool inside_43 = p.x >= pc.layer2d.x && p.x <= pc.layer2d.x + pc.layer2d.y;
         vec2 sky_dx = dFdx(qb * vec2(SIZE_BACK)) / 512.0, sky_dy = dFdy(qb * vec2(SIZE_BACK)) / 512.0;
         vec4 back = vec4(0.0);
-        if (pc.hud.w > 0.5 || inside_43) {
+#ifdef PORTABILITY
+        // Behind a fully opaque 3D pixel the back layers never show
+        // (c = back * (1 - s.a) + s.rgb, and the glow mode alike)
+        bool back_hidden = s.a == 1.0;
+#else
+        const bool back_hidden = false;
+#endif
+        if (!back_hidden && (pc.hud.w > 0.5 || inside_43)) {
             back = layer(layer2d_back, qb, SIZE_BACK);
             sky_layer(qb, sky_dx, sky_dy, back);
         }
         // 2D replacement pictures of the layers below the 3D image (title and
         // tutorial screens), inside the 4:3 area
-        if (inside_43) back = replacement_pictures(back, q * vec2(SIZE_2D), true);
+        if (inside_43 && !back_hidden) back = replacement_pictures(back, q * vec2(SIZE_2D), true);
         vec4 front;
         float shift = pc.hud.x;
         float row = q.y * 384.0;
