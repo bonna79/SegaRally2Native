@@ -7,6 +7,10 @@
 #   ./build.sh --check                 no ROM: compiles the game's own sources
 #                                      and runs the tests (portability check, CI)
 #
+# On macOS it also makes SegaRally2.app here: double-click it (or put it in
+# the Dock) to play. It runs ./SegaRally2 in this folder, where data/, res/
+# and save/ are, and writes its log to run.log. Keep it in this folder.
+#
 # Needs: a C++20 compiler (Xcode Command Line Tools on macOS: xcode-select
 # --install), CMake 3.20+, Python 3.10+, curl; Ninja if there is one. To run
 # the game on macOS, the Vulkan loader with MoltenVK or KosmicKrisp (LunarG
@@ -96,6 +100,52 @@ if [ -f "$BUILD_DIR/SegaRally2" ]; then
     cp -f "$BUILD_DIR/SegaRally2" ./SegaRally2
 fi
 
+# macOS: SegaRally2.app, a launcher for ./SegaRally2 in this folder
+make_app() {
+    local app=SegaRally2.app
+    rm -rf "$app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>SegaRally2</string>
+    <key>CFBundleIdentifier</key><string>local.segarally2native</string>
+    <key>CFBundleName</key><string>Sega Rally 2</string>
+    <key>CFBundleDisplayName</key><string>Sega Rally 2</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleIconFile</key><string>app</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
+</dict>
+</plist>
+PLIST
+    cat > "$app/Contents/MacOS/SegaRally2" <<'LAUNCHER'
+#!/bin/bash
+# Sega Rally 2 Native: ./SegaRally2 in the folder this app is in (data/, res/, save/)
+cd "$(dirname "$0")/../../.." || exit 1
+args=()
+for a in "$@"; do
+    case "$a" in -psn_*) ;; *) args+=("$a") ;; esac   # (Finder's process serial number)
+done
+exec ./SegaRally2 "${args[@]}" > run.log 2>&1
+LAUNCHER
+    chmod +x "$app/Contents/MacOS/SegaRally2"
+    # The icon from res/app.ico, if macOS's sips can convert it
+    if command -v sips >/dev/null 2>&1; then
+        sips -s format icns res/app.ico --out "$app/Contents/Resources/app.icns" >/dev/null 2>&1 ||
+            rm -f "$app/Contents/Resources/app.icns"
+    fi
+    touch "$app"   # Finder picks up the new bundle
+}
+if [ "$(uname)" = "Darwin" ] && [ "$CHECK_ONLY" = 0 ] && [ -f ./SegaRally2 ]; then
+    make_app || echo "Warning: SegaRally2.app could not be made (./SegaRally2 still works)."
+fi
+
 TESTS_OK=1
 cmake --build "$BUILD_DIR" -j "$JOBS" || TESTS_OK=0
 if [ "$TESTS_OK" = 1 ]; then
@@ -104,6 +154,7 @@ fi
 echo
 if [ -f ./SegaRally2 ] && [ "$CHECK_ONLY" = 0 ]; then
     echo "Done: ./SegaRally2"
+    [ -d SegaRally2.app ] && echo "      SegaRally2.app: double-click it to play (log in run.log)"
 else
     echo "Done: compile check (no game linked without a ROM)"
 fi
