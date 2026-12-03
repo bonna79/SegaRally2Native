@@ -442,6 +442,27 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
             put(s, 2, linear_, blank_color_.view);
             put(s, 3, linear_, blank_color_.view);
         }
+#ifndef _WIN32
+        // The replacement arrays (texture pack, 2D pictures) start with the
+        // stand-in in every slot. MoltenVK keeps descriptors in Metal argument
+        // buffers: a slot not yet written is a null address there, and a shader
+        // reading one (a picture not uploaded yet) faults the GPU and loses the device
+        std::vector<VkDescriptorImageInfo> fill(std::max<uint32_t>(texture_slots_, Pack2D::MAX_SLOTS),
+                                                {linear_, blank_color_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+        VkWriteDescriptorSet fw[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        fw[0].dstSet = r3d_set_;
+        fw[0].dstBinding = 1;
+        fw[0].descriptorCount = texture_slots_;
+        fw[1].dstSet = compose_set_;
+        fw[1].dstBinding = 3;
+        fw[1].descriptorCount = Pack2D::MAX_SLOTS;
+        for (VkWriteDescriptorSet& f : fw) {
+            f.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            f.pImageInfo = fill.data();
+        }
+        vkUpdateDescriptorSets(dev_, 2, fw, 0, nullptr);
+        put(compose_set_, 5, linear_, blank_color_.view);   // (the text atlas, written only when there is one)
+#endif
     }
 
     VkDescriptorImageInfo tex{nearest_, texture_ram_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
