@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <climits>
 #include <cstdio>
 #include <cwctype>
@@ -315,8 +316,12 @@ BOOL GetMonitorInfoA(HMONITOR monitor, MONITORINFO* info) {
     SDL_Rect r, u;
     if (!info || !id || !SDL_GetDisplayBounds(id, &r)) return FALSE;
     if (!SDL_GetDisplayUsableBounds(id, &u)) u = r;
-    info->rcMonitor = RECT{r.x, r.y, r.x + r.w, r.y + r.h};
-    info->rcWork = RECT{u.x, u.y, u.x + u.w, u.y + u.h};
+    // In pixels, as Windows reports them (SDL: points; 2 pixels each on a Retina screen)
+    const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(id);
+    float d = m && m->pixel_density > 0 ? m->pixel_density : 1.0f;
+    auto px = [d](int v) { return LONG(std::lround(float(v) * d)); };
+    info->rcMonitor = RECT{px(r.x), px(r.y), px(r.x + r.w), px(r.y + r.h)};
+    info->rcWork = RECT{px(u.x), px(u.y), px(u.x + u.w), px(u.y + u.h)};
     info->dwFlags = id == SDL_GetPrimaryDisplay() ? MONITORINFOF_PRIMARY : 0;
     if (info->cbSize >= sizeof(MONITORINFOEXA))
         snprintf(static_cast<MONITORINFOEXA*>(info)->szDevice, CCHDEVICENAME, "%u", unsigned(id));
