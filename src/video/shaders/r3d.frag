@@ -117,9 +117,18 @@ vec2 car_light() {
     float along = dot(view_pos - box.xyz, atm.car_box[best * 3 + 1].xyz) / max(0.6 * box.w, 0.01);
     float x = clamp(along, -1.0, 1.0) + 1.0;   // 0 the rear slice, 1 the middle, 2 the front
     int i = min(int(x), 1);
+#ifdef PORTABILITY
+    // (a NaN along the way: int() of it is anything, and Metal reads the
+    // texel wherever that is; fast math drops isnan(), the bits do not lie)
+    i = clamp(i, 0, 1);
+    if ((floatBitsToUint(x) & 0x7F800000u) == 0x7F800000u) x = 1.0;
+#endif
     vec2 a = texelFetch(car_probes, ivec2(best * CAR_PROBES + i, 0), 0).rg;
     vec2 b = texelFetch(car_probes, ivec2(best * CAR_PROBES + i + 1, 0), 0).rg;
     vec2 l = clamp(mix(a, b, x - float(i)), 0.0, 1.0);
+#ifdef PORTABILITY
+    if (any(equal(floatBitsToUint(l) & 0x7F800000u, uvec2(0x7F800000u)))) l = vec2(1.0);
+#endif
     return vec2(mix(1.0, l.x, atm.car_probe.y), mix(1.0, l.y, atm.car_probe.z));
 }
 
