@@ -38,6 +38,15 @@ else()
     message(STATUS "build/gen/files.cmake not found (no ROM recompiled yet): the game is not linked")
     set(GEN_SOURCES "")
     set(SR2_HAVE_GEN FALSE)
+    # What runtime.cpp needs of the generated fns.h (tools/recomp.py), so it
+    # compiles too: the reset entry and the table of functions
+    set(GEN_DIR ${CMAKE_BINARY_DIR}/gen_placeholder)
+    file(WRITE ${GEN_DIR}/fns.h.in "#pragma once\n#include \"ppc_rt.h\"\n#include \"game_hooks.h\"\n\n"
+        "// Placeholder (no ROM recompiled): only for compiling the game's own sources\n"
+        "void fn_FFF00100(Ctx& c);\n\n"
+        "struct FnEntry { uint32_t addr; void (*fn)(Ctx&); };\n"
+        "extern const FnEntry g_fn_table[];\nextern const int g_fn_count;\n")
+    configure_file(${GEN_DIR}/fns.h.in ${GEN_DIR}/fns.h COPYONLY)
 endif()
 
 # macOS/Linux port: Windows-only headers (windows.h, winsock2.h...) answered by

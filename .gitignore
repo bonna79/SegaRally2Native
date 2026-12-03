@@ -17,3 +17,6 @@ third_party/menu/
 
 # The ROM
 *.zip
+
+# macOS/Linux build (build.sh)
+/SegaRally2
