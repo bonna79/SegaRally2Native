@@ -19,6 +19,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# The macOS / Linux port's version (SegaRally2.app's version, the end of the build)
+PORT_VERSION="1.1"
+
 CHECK_ONLY=0
 ZIP=""
 for a in "$@"; do
@@ -118,7 +121,7 @@ make_app() {
     c="$app/Contents"
     rm -rf "$app"
     mkdir -p "$c/MacOS" "$c/Resources/third_party" "$c/Resources/vulkan/icd.d" "$c/Frameworks"
-    cat > "$c/Info.plist" <<'PLIST'
+    cat > "$c/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -128,8 +131,8 @@ make_app() {
     <key>CFBundleName</key><string>Sega Rally 2</string>
     <key>CFBundleDisplayName</key><string>Sega Rally 2</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$PORT_VERSION</string>
+    <key>CFBundleVersion</key><string>$PORT_VERSION</string>
     <key>CFBundleIconFile</key><string>app</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -208,7 +211,7 @@ if [ "$TESTS_OK" = 1 ]; then
 fi
 echo
 if [ -f ./SegaRally2 ] && [ "$CHECK_ONLY" = 0 ]; then
-    echo "Done: ./SegaRally2"
+    echo "Done: ./SegaRally2 (macOS / Linux port $PORT_VERSION)"
     [ -d SegaRally2.app ] && echo "      SegaRally2.app: double-click it to play (it can be copied to /Applications)"
 else
     echo "Done: compile check (no game linked without a ROM)"
