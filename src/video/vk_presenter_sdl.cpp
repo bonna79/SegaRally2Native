@@ -614,8 +614,14 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
     }
     // MetalFX (SR2_METALFX): images whose memory Metal can see (as a heap), and
     // timeline semaphores to order the Metal queue between two submissions
-    bool want_metal = getenv("SR2_METALFX") != nullptr && has_extension(dev_avail, "VK_EXT_external_memory_metal");
-    if (getenv("SR2_METALFX") && !want_metal) printf("[metalfx] the driver has no VK_EXT_external_memory_metal\n");
+    // (on by default on macOS, SR2_METALFX=0 off; elsewhere only when asked for)
+#ifdef __APPLE__
+    const bool metalfx_on = !getenv("SR2_METALFX") || strcmp(getenv("SR2_METALFX"), "0") != 0;
+#else
+    const bool metalfx_on = getenv("SR2_METALFX") && strcmp(getenv("SR2_METALFX"), "0") != 0;
+#endif
+    bool want_metal = metalfx_on && has_extension(dev_avail, "VK_EXT_external_memory_metal");
+    if (metalfx_on && !want_metal) printf("[metalfx] the driver has no VK_EXT_external_memory_metal\n");
     if (want_metal) dev_names.push_back("VK_EXT_external_memory_metal");
     if (present_wait_) {
         dev_names.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);

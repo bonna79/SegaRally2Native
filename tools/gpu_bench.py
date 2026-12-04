@@ -63,7 +63,7 @@ def game_exe():
 def measure(exe, snap, args, reports, timeout):
     """Average ms per image of each pass over `reports` [gpu] lines (one every
     300 images), the first one left out (start-up). Also the game's last lines."""
-    env = dict(os.environ, SR2_GPUTIME="1")
+    env = dict(os.environ, SR2_GPUTIME="1", SR2_METALFX="0")   # (MetalFX: only the variants that ask for it)
     env.update(a.split("=", 1) for a in args if "=" in a and not a.startswith("-"))
     args = [a for a in args if not ("=" in a and not a.startswith("-"))]
     p = subprocess.Popen([exe, "--replay", snap] + BASE + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
