@@ -2859,8 +2859,13 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     // about 1440x810 pixels (75% at 1080p, an M2 Pro's steady 60 Hz), and
     // scaled up; the menus and the HUD stay at the window's resolution.
     // SR2_FULL_SCALE=1 draws it at the full size
+    // (and so does MetalFX's temporal upscaler at NATIVE, 100%: the faster Macs)
     static const bool full_scale = getenv("SR2_FULL_SCALE") != nullptr;
-    if (supersample_ == 1.0f && !full_scale) {
+    bool native_mfx = false;
+#ifdef __APPLE__
+    native_mfx = mfx_temporal_ && mfx_ && upscale_ == 1.0f;
+#endif
+    if (supersample_ == 1.0f && !full_scale && !native_mfx) {
         constexpr float BUDGET = 1440.0f * 810.0f;
         float pixels = f.lay.view_w * f.lay.scale * f.lay.px_aspect * SCREEN_H * f.lay.scale;
         if (pixels > BUDGET * 1.05f) scale3d = std::sqrt(BUDGET / pixels);
