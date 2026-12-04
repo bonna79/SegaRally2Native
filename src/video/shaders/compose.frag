@@ -519,9 +519,25 @@ void main() {
             float to_left = row < 200.0 ? float(split & 0xFFu) * 2.0 : bottom ? float(split >> 16 & 0xFFu) * 2.0 : 0.0;
             float to_right = row < 128.0 ? float(split >> 8 & 0xFFu) * 2.0 : bottom ? to_left : 0.0;
             if (to_right <= 0.0) to_right = 496.0;
-            if (SKIPPED(4)) {
-                front = vec4(0.0);
-            } else if (to_left <= 0.0 && to_right >= 496.0) {
+#ifdef PORTABILITY
+            // (where the front layer is read decided first, then one call: four
+            // inlined copies of front_layer and its xBR made a far longer shader)
+            vec2 fq = q;
+            bool none = SKIPPED(4);
+            if (none || (to_left <= 0.0 && to_right >= 496.0)) {
+            } else if (xl >= 0.0 && xl < to_left) {
+                fq = vec2(max(xl, 0.5) / 496.0, q.y);
+                pic_pos = vec2(xl, row);
+            } else if (xr >= to_right && xr < 496.0) {
+                fq = vec2(min(xr, 495.5) / 496.0, q.y);
+                pic_pos = vec2(xr, row);
+            } else if (!(x >= to_left && x < to_right)) {
+                none = true;
+                pic_pos = vec2(-1.0);
+            }
+            front = none ? vec4(0.0) : front_layer(fq);
+#else
+            if (to_left <= 0.0 && to_right >= 496.0) {
                 front = front_layer(q);
             } else if (xl >= 0.0 && xl < to_left) {
                 front = front_layer(vec2(max(xl, 0.5) / 496.0, q.y));
@@ -535,20 +551,32 @@ void main() {
                 front = vec4(0.0);
                 pic_pos = vec2(-1.0);
             }
+#endif
         } else {
             front = SKIPPED(4) ? vec4(0.0) : front_layer(q);
         }
         // The original's scroll fog veils the 2D layers behind the 3D image
         vec2 ndc_view = p * 2.0 - 1.0;
         vec3 dir_view = vec3((ndc_view.x + atm.view.z) / atm.view.x, (ndc_view.y + atm.view.w) / atm.view.y, -1.0);
-        if (!SKIPPED(32))
-            back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
-                                                                                   : vec3(1.0));
+#ifdef PORTABILITY
+        // (none of it behind a fully opaque 3D pixel, where the back layers
+        // never show, and the fog's light only where there is fog)
+        if (!back_hidden) {
+            if (!SKIPPED(32) && scroll_fog_amount(p) > 0.0)
+                back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
+                                                                                       : vec3(1.0));
+            if (pc.hud.y > 0.5 && atm.view.x != 0.0 && back.a > 0.0)
+                back.rgb = tone_curve(back.rgb / back.a * exposure()) * back.a;
+        }
+#else
+        back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
+                                                                               : vec3(1.0));
         // The sky behind a game world gets the same exposure as the 3D image
         // in front of it, or fully fogged scenery (the same fog colour as the
         // fogged sky) would stand out as a slightly darker silhouette
         if (pc.hud.y > 0.5 && atm.view.x != 0.0 && back.a > 0.0)
             back.rgb = tone_curve(back.rgb / back.a * exposure()) * back.a;
+#endif
         // Glow mode (r3d_renderer.cpp, bloom): the sky's bright part where the 3D leaves it visible
         if (pc.sky.y > 0.0) {
             // A sky hidden by the scroll fog is just fog: it glows no more than
