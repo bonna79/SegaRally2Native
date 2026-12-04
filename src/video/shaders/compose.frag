@@ -236,7 +236,20 @@ const int OVERLAY_ROW = 48;          // after the cells: the replacement picture
 // then slot in R and 1 in G for the layers below the 3D image.
 vec4 replacement_pictures(vec4 under, vec2 pos, bool below_3d) {
     int pictures = int(texelFetch(text_cells, ivec2(0, OVERLAY_ROW), 0).r * 255.0 + 0.5);
+#ifdef PORTABILITY
+    // Only the pictures that can cover this cell (R3DRenderer::set_text_cells):
+    // most of the screen has none
+    int first = 0;
+    if (!SKIPPED(64)) {
+        ivec2 at = clamp(ivec2(floor(pos / 8.0)), ivec2(0), SIZE_2D / 8 - 1);
+        vec2 range = texelFetch(text_cells, ivec2(at.x, OVERLAY_ROW + 1 + at.y), 0).rg * 255.0 + 0.5;
+        first = int(range.x);
+        pictures = min(pictures, int(range.y));
+    }
+    for (int i = first; i < pictures; i++) {
+#else
     for (int i = 0; i < pictures; i++) {
+#endif
         // its box first: most pixels are outside every picture
         vec4 rect = round(texelFetch(text_cells, ivec2(1 + 2 * i, OVERLAY_ROW), 0) * 255.0) * 8.0;
         vec2 r = (pos - rect.xy) / (rect.zw - rect.xy);
