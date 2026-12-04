@@ -860,6 +860,12 @@ bool R3DRenderer::create_pipelines() {
                                .samples = samples_, .multiply = true});
     ao_apply_glow_ = make_pipeline({.vs = c_vs, .fs = aoa_fs, .layout = ao_layout_, .color = VK_FORMAT_R8G8B8A8_UNORM,
                                     .samples = samples_, .multiply = true});
+#ifndef _WIN32
+    // The colour and the glow in one pass, with the attachments of the 3D pass
+    // (the motion slot without an image): ao_apply.frag's out_glow
+    ao_apply_both_ = make_pipeline({.vs = c_vs, .fs = aoa_fs, .layout = ao_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT,
+                                    .samples = samples_, .glow = true, .multiply = true});
+#endif
     alpha_taa_ = make_pipeline({.vs = c_vs, .fs = alpha_fs, .layout = alpha_layout_, .color = VK_FORMAT_R8_UNORM});
     // The cars' light probes: blended over the stored ones by the alpha the shader gives
     car_probe_pass_ = make_pipeline({.vs = c_vs, .fs = probe_fs, .layout = r3d_layout_,
@@ -2277,11 +2283,48 @@ void R3DRenderer::record_world_depth(const Frame& f, const R3DViewport& w, bool 
     transition(cmd, ao_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     // Multiplied into the colour as drawn so far (the opaque world)
     Image& ctarget = msaa ? color_ms_ : color_;
-    fullscreen(ao_apply_, ctarget, ctarget.view, out_w, out_h);
     // ... and into the glow: what the occlusion darkens glows less (Hoth's
     // base: its pale walls, darkened, still glowed in full as white blots)
     Image& gtarget = msaa ? glow_ms_ : glow_;
+#ifndef _WIN32
+    // (both in one pass: the smoothing of the occlusion worked out once;
+    // SR2_AO_BEFORE=1: in two as before, the same picture, to compare: gpu_bench)
+    static const bool ao_before = getenv("SR2_AO_BEFORE") != nullptr;
+    if (ao_before) {
+        fullscreen(ao_apply_, ctarget, ctarget.view, out_w, out_h);
+        fullscreen(ao_apply_glow_, gtarget, gtarget.view, out_w, out_h);
+    } else if (ao_apply_both_) {
+        VkRenderingAttachmentInfo at[3]{};
+        for (int i = 0; i < 3; i++) {
+            at[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            at[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            at[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            at[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        at[0].imageView = ctarget.view;
+        at[2].imageView = gtarget.view;   // (at[1]: the motion slot, no image)
+        VkRenderingInfo ar{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ar.renderArea = {{0, 0}, {out_w, out_h}};
+        ar.layerCount = 1;
+        ar.colorAttachmentCount = 3;
+        ar.pColorAttachments = at;
+        vkCmdBeginRendering(cmd, &ar);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_apply_both_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_layout_, 0, 1, &ao_set_, 0, nullptr);
+        if (rt_.ready())
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_layout_, 1, 1, &r3d_set_, 0, nullptr);
+        VkViewport fv{0, 0, float(out_w), float(out_h), 0, 1};
+        vkCmdSetViewport(cmd, 0, 1, &fv);
+        VkRect2D fr{{0, 0}, {out_w, out_h}};
+        vkCmdSetScissor(cmd, 0, 1, &fr);
+        vkCmdPushConstants(cmd, ao_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ap), ap);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+    }
+#else
+    fullscreen(ao_apply_, ctarget, ctarget.view, out_w, out_h);
     fullscreen(ao_apply_glow_, gtarget, gtarget.view, out_w, out_h);
+#endif
     }
 }
 
@@ -2905,6 +2948,10 @@ void R3DRenderer::shutdown() {
 #endif
     for (auto p : {opaque_, translucent_, blob_, trans_depth_, shadow_, compose_measure_, compose_, bloom_, compose_glow_, ao_pass_, ao_apply_, ao_apply_glow_, alpha_taa_, car_probe_pass_})
         if (p) vkDestroyPipeline(dev_, p, nullptr);
+#ifndef _WIN32
+    if (ao_apply_both_) vkDestroyPipeline(dev_, ao_apply_both_, nullptr);
+    ao_apply_both_ = VK_NULL_HANDLE;
+#endif
     dlaa_.shutdown();
 #ifdef __APPLE__
     if (mfx_) {
