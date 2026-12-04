@@ -885,7 +885,7 @@ void VkPresenter::frame(const RecordFn& record) {
     current_image_ = images_[index];
     split_ = false;
     record(cmd_, views_[index], extent_);
-    VkCommandBuffer cmd = split_ ? cmd2_ : cmd_;   // (split_frame: the frame's second part)
+    VkCommandBuffer cmd = cmd_;
     double t2 = qpc_seconds();
     bool capture = !capture_path_.empty();
     if (capture) {
@@ -928,15 +928,19 @@ void VkPresenter::frame(const RecordFn& record) {
     si.pCommandBuffers = &cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &rendered_[index];
-    // (split: the image was acquired before the first part; this one waits for the Metal work)
+    // (in two parts: this one also waits for the Metal work after the first)
     VkTimelineSemaphoreSubmitInfo tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-    uint64_t no_value = 0;
+    VkSemaphore waits[2] = {acquired_, split_sem_};
+    VkPipelineStageFlags stages[2] = {wait_stage, wait_stage};
+    uint64_t values[3] = {0, split_wait_, 0};   // (binary semaphores: values ignored)
     if (split_) {
-        si.pWaitSemaphores = &split_sem_;
-        tsi.waitSemaphoreValueCount = 1;
-        tsi.pWaitSemaphoreValues = &split_wait_;
+        si.waitSemaphoreCount = 2;
+        si.pWaitSemaphores = waits;
+        si.pWaitDstStageMask = stages;
+        tsi.waitSemaphoreValueCount = 2;
+        tsi.pWaitSemaphoreValues = values;
         tsi.signalSemaphoreValueCount = 1;
-        tsi.pSignalSemaphoreValues = &no_value;
+        tsi.pSignalSemaphoreValues = values + 2;
         si.pNext = &tsi;
     }
     vkQueueSubmit(queue_, 1, &si, fence_);
@@ -988,34 +992,30 @@ void VkPresenter::frame(const RecordFn& record) {
     }
 }
 
-VkCommandBuffer VkPresenter::split_frame(VkSemaphore sem, uint64_t signal_value, uint64_t wait_value) {
-    if (split_ || !cmd2_) return split_ ? cmd2_ : cmd_;
-    vkEndCommandBuffer(cmd_);
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    uint64_t values[2] = {0, signal_value};   // (the acquire semaphore is binary: its value is ignored)
-    VkTimelineSemaphoreSubmitInfo tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-    tsi.waitSemaphoreValueCount = 1;
-    tsi.pWaitSemaphoreValues = values;
-    tsi.signalSemaphoreValueCount = 1;
-    tsi.pSignalSemaphoreValues = values + 1;
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.pNext = &tsi;
-    si.waitSemaphoreCount = 1;
-    si.pWaitSemaphores = &acquired_;
-    si.pWaitDstStageMask = &wait_stage;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd_;
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &sem;
-    vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+VkCommandBuffer VkPresenter::begin_prelude() {
+    if (split_ || !cmd2_) return VK_NULL_HANDLE;
     vkResetCommandBuffer(cmd2_, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd2_, &bi);
+    return cmd2_;
+}
+
+void VkPresenter::submit_prelude(VkSemaphore sem, uint64_t signal_value, uint64_t wait_value) {
+    vkEndCommandBuffer(cmd2_);
+    VkTimelineSemaphoreSubmitInfo tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    tsi.signalSemaphoreValueCount = 1;
+    tsi.pSignalSemaphoreValues = &signal_value;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.pNext = &tsi;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd2_;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &sem;
+    vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
     split_ = true;
     split_sem_ = sem;
     split_wait_ = wait_value;
-    return cmd2_;
 }
 
 bool VkPresenter::wait_present(uint64_t id, uint64_t timeout_ns) {

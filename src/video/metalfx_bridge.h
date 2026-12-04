@@ -2,7 +2,7 @@
 // The Vulkan driver (KosmicKrisp) keeps every image in a Metal heap, and
 // VK_EXT_external_memory_metal hands that heap out: Metal textures placed at its
 // start see the same pixels. The frame is submitted in two parts around the
-// upscale (VkPresenter::split_frame), ordered through a timeline semaphore and a
+// upscale (VkPresenter::begin_prelude), ordered through a timeline semaphore and a
 // Metal shared event, relayed by the host.
 #pragma once
 #include <cstdint>

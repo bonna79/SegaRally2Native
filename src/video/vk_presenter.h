@@ -82,11 +82,14 @@ public:
     // MetalFX (macOS, SR2_METALFX): the device has VK_EXT_external_memory_metal and
     // timeline semaphores, so images can be shared with Metal and the two queues ordered
     bool metal_interop() const { return metal_interop_; }
-    // Ends the frame's command buffer where it is and submits it, signalling the timeline
-    // semaphore sem at signal_value; recording goes on in a second command buffer, which is
-    // returned. The frame's last submission waits for sem at wait_value (signalled from the
-    // host when the Metal work in between is done). At most once per frame
-    VkCommandBuffer split_frame(VkSemaphore sem, uint64_t signal_value, uint64_t wait_value);
+    // A frame in two parts: begin_prelude() gives a command buffer of its own for
+    // the frame's first part (recorded inside the record callback, before the rest);
+    // submit_prelude() submits it, signalling the timeline semaphore sem at
+    // signal_value, and the frame's own command buffer (the rest) then waits for
+    // sem at wait_value (signalled from the host when the Metal work in between is
+    // done). At most once per frame
+    VkCommandBuffer begin_prelude();
+    void submit_prelude(VkSemaphore sem, uint64_t signal_value, uint64_t wait_value);
 #endif
 
     // Where the time of frame() goes, in seconds, summed since the last take_timing():
@@ -159,7 +162,7 @@ private:
     VkFence fence_ = VK_NULL_HANDLE;
 #ifndef _WIN32
     bool metal_interop_ = false;
-    VkCommandBuffer cmd2_ = VK_NULL_HANDLE;   // the frame's second part (split_frame)
+    VkCommandBuffer cmd2_ = VK_NULL_HANDLE;   // the frame's first part (begin_prelude)
     bool split_ = false;
     VkSemaphore split_sem_ = VK_NULL_HANDLE;
     uint64_t split_wait_ = 0;

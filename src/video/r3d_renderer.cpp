@@ -2627,6 +2627,14 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
         }
     }
     ensure_targets(f.full_w, f.full_h, f.up_w, f.up_h);
+#ifdef __APPLE__
+    // MetalFX: everything up to the finished 3D image goes into a command buffer
+    // of its own, submitted before the upscale (record_metalfx); the rest, and
+    // what the caller records after this, into the frame's own
+    const VkCommandBuffer frame_cmd = cmd;
+    if (mfx_ && mfx_->ready())
+        if (VkCommandBuffer pre = vk_->begin_prelude()) f.cmd = cmd = pre;
+#endif
     // Dynamic resolution: this image drawn in the top left part of the
     // targets. (The height from the width's share: the same shape, for the
     // passes that take one share for both)
@@ -2713,8 +2721,8 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     }
     if (gpu_times_) gpu_time_mark(cmd, GPU_WORLD);
 #ifdef __APPLE__
-    if (mfx_ && mfx_->ready()) {
-        record_metalfx(f);
+    if (cmd != frame_cmd) {
+        record_metalfx(f, frame_cmd);
         cmd = f.cmd;   // the frame's second part
     }
 #endif
@@ -2907,13 +2915,14 @@ bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkImag
 
 // The 3D image is finished (color_, readable): the frame's first part is
 // submitted, MetalFX upscales it into mfx_out_, and the rest of the frame is
-// recorded into a second command buffer that waits for it
-void R3DRenderer::record_metalfx(Frame& f) {
+// recorded into the frame's own command buffer (frame_cmd), which waits for it
+void R3DRenderer::record_metalfx(Frame& f, VkCommandBuffer frame_cmd) {
     if (mfx_out_.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         transition(f.cmd, mfx_out_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     transition(f.cmd, color_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     uint64_t wait = ++mfx_value_, signal = ++mfx_value_;
-    f.cmd = vk_->split_frame(mfx_->semaphore(), wait, signal);
+    vk_->submit_prelude(mfx_->semaphore(), wait, signal);
+    f.cmd = frame_cmd;
     mfx_->encode(wait, signal);
     // SR2_GPUTIME: MetalFX's own GPU time, every 300 images (as the [gpu] line)
     static const bool report = getenv("SR2_GPUTIME") || getenv("LW_GPUTIME");

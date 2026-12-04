@@ -442,6 +442,6 @@ private:
     uint64_t mfx_value_ = 0;   // the timeline semaphore's last value
     int mfx_frames_ = 0;
     bool create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage);
-    void record_metalfx(Frame& f);
+    void record_metalfx(Frame& f, VkCommandBuffer frame_cmd);
 #endif
 };
