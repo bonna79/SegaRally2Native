@@ -63,6 +63,8 @@ VARIANTS = [
     ("mist before", ["SR2_MIST_BEFORE=1"]),   # (the same picture: the light in the fog worked out in the 3D pass)
     ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
     ("metalfx 75", ["SR2_METALFX=75"]),
+    ("metalfx temporal 75", ["SR2_METALFX=75", "SR2_METALFX_TEMPORAL=1"]),   # (MetalFX's temporal upscale, on trial)
+    ("metalfx temporal 67", ["SR2_METALFX=67", "SR2_METALFX_TEMPORAL=1"]),
 ]
 # --replay leaves save/settings.ini out (the code's defaults, MSAA 4x): as the
 # game starts on a Mac (no NVIDIA card, nothing saved), FXAA
