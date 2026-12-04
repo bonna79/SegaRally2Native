@@ -617,13 +617,15 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, d.vs, "main"};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, d.fs, "main"};
 #ifndef _WIN32
-    const VkBool32 prepass = VK_TRUE;
-    VkSpecializationMapEntry prepass_entry{0, 0, sizeof(VkBool32)};
-    VkSpecializationInfo prepass_spec{1, &prepass_entry, sizeof(VkBool32), &prepass};
-    if (d.prepass) stages[1].pSpecializationInfo = &prepass_spec;
-    VkSpecializationMapEntry skip_entry{1, 0, sizeof(int32_t)};
-    VkSpecializationInfo skip_spec{1, &skip_entry, sizeof(int32_t), &d.skip};
-    if (d.skip) stages[1].pSpecializationInfo = &skip_spec;
+    // The specialization constants, all given to every shader (a shader
+    // without one leaves it out): 0 r3d.frag's PREPASS, 1 compose.frag's SKIP,
+    // 2 r3d.frag's SKIP (SR2_3D_SKIP=N, to measure the 3D part by part: the
+    // picture is then wrong)
+    static const int32_t skip3d = getenv("SR2_3D_SKIP") ? atoi(getenv("SR2_3D_SKIP")) : 0;
+    struct { VkBool32 prepass; int32_t skip, skip3d; } spec_data{d.prepass ? VK_TRUE : VK_FALSE, d.skip, skip3d};
+    const VkSpecializationMapEntry spec_entries[3] = {{0, 0, sizeof(VkBool32)}, {1, 4, sizeof(int32_t)}, {2, 8, sizeof(int32_t)}};
+    VkSpecializationInfo spec{3, spec_entries, sizeof(spec_data), &spec_data};
+    if (d.prepass || d.skip || skip3d) stages[1].pSpecializationInfo = &spec;
 #endif
 
     VkVertexInputBindingDescription binding{0, sizeof(R3DVertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -833,6 +835,7 @@ bool R3DRenderer::create_pipelines() {
     // (SR2_COMPOSE_SKIP=N: parts of the final composition left out, to measure them: compose.frag)
     PipelineDesc final_compose = compose;
     final_compose.skip = getenv("SR2_COMPOSE_SKIP") ? atoi(getenv("SR2_COMPOSE_SKIP")) : 0;
+    if (getenv("SR2_3D_SKIP")) printf("[video] 3D without parts %s (a measurement: the picture is wrong)\n", getenv("SR2_3D_SKIP"));
     if (final_compose.skip == 64) printf("[video] composition as before its speed-ups (a measurement)\n");
     else if (final_compose.skip) printf("[video] composition without parts %d (a measurement: the picture is wrong)\n", final_compose.skip);
     compose_ = make_pipeline(final_compose);

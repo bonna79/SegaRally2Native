@@ -53,6 +53,13 @@ VARIANTS = [
     ("compose -fog", ["SR2_COMPOSE_SKIP=32"]),
     ("compose -all", ["SR2_COMPOSE_SKIP=63"]),
     ("compose before", ["SR2_COMPOSE_SKIP=64"]),   # (the same picture, without the speed-ups)
+    # The 3D part by part (r3d.frag's SKIP; the picture is then wrong)
+    ("3d -textures", ["SR2_3D_SKIP=1"]),
+    ("3d -light", ["SR2_3D_SKIP=2"]),
+    ("3d -car shine", ["SR2_3D_SKIP=4"]),
+    ("3d -fog light", ["SR2_3D_SKIP=8"]),
+    ("3d -soft", ["SR2_3D_SKIP=16"]),
+    ("3d -all", ["SR2_3D_SKIP=31"]),
     ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
     ("metalfx 75", ["SR2_METALFX=75"]),
 ]
