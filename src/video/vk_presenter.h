@@ -78,6 +78,16 @@ public:
     void run_once(const std::function<void(VkCommandBuffer)>& fn);
     // Saves the next presented frame as a BMP file
     void capture_next(const std::string& path) { capture_path_ = path; }
+#ifndef _WIN32
+    // MetalFX (macOS, SR2_METALFX): the device has VK_EXT_external_memory_metal and
+    // timeline semaphores, so images can be shared with Metal and the two queues ordered
+    bool metal_interop() const { return metal_interop_; }
+    // Ends the frame's command buffer where it is and submits it, signalling the timeline
+    // semaphore sem at signal_value; recording goes on in a second command buffer, which is
+    // returned. The frame's last submission waits for sem at wait_value (signalled from the
+    // host when the Metal work in between is done). At most once per frame
+    VkCommandBuffer split_frame(VkSemaphore sem, uint64_t signal_value, uint64_t wait_value);
+#endif
 
     // Where the time of frame() goes, in seconds, summed since the last take_timing():
     // gpu_wait: waiting for the previous frame's GPU work and for a swapchain image;
@@ -147,6 +157,13 @@ private:
     VkSemaphore acquired_ = VK_NULL_HANDLE;
     std::vector<VkSemaphore> rendered_;
     VkFence fence_ = VK_NULL_HANDLE;
+#ifndef _WIN32
+    bool metal_interop_ = false;
+    VkCommandBuffer cmd2_ = VK_NULL_HANDLE;   // the frame's second part (split_frame)
+    bool split_ = false;
+    VkSemaphore split_sem_ = VK_NULL_HANDLE;
+    uint64_t split_wait_ = 0;
+#endif
 
     std::string capture_path_;
     Timing timing_;

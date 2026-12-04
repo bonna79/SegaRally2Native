@@ -21,6 +21,9 @@
 #include "text_hd.h"
 #include "texture_pack.h"
 #include "vk_presenter.h"
+#ifdef __APPLE__
+namespace metalfx { class Spatial; }
+#endif
 
 // Placement of the picture in the window. The 3D view can be wider than the
 // original 4:3 screen (widescreen); the 2D layers stay 4:3 in the middle of
@@ -430,4 +433,15 @@ private:
     bool pose_cut_ = false;   // the latest game frame cut to another shot
     WorldPose world_pose(const R3DViewport* w);
     float back_shift_ = 0.0f;
+#ifdef __APPLE__
+    // MetalFX (SR2_METALFX): the 3D drawn smaller, then made the size shown by
+    // Apple's spatial upscaler between two parts of the frame (metalfx_bridge.h).
+    // color_ is then shared with Metal, and mfx_out_ receives the result
+    metalfx::Spatial* mfx_ = nullptr;
+    Image mfx_out_;
+    uint64_t mfx_value_ = 0;   // the timeline semaphore's last value
+    int mfx_frames_ = 0;
+    bool create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage);
+    void record_metalfx(Frame& f);
+#endif
 };

@@ -43,6 +43,8 @@ VARIANTS = [
     ("pixel 2d", ["--pixel2d"]),
     ("msaa 4x", ["--aa", "msaa", "--msaa", "4"]),
     ("no prepass", ["SR2_NO_PREPASS=1"]),   # (NAME=VALUE: an environment variable)
+    ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
+    ("metalfx 75", ["SR2_METALFX=75"]),
 ]
 # --replay leaves save/settings.ini out (the code's defaults, MSAA 4x): as the
 # game starts on a Mac (no NVIDIA card, nothing saved), FXAA
@@ -78,6 +80,8 @@ def measure(exe, snap, args, reports, timeout):
             if line is None:   # the game ended
                 break
             tail = (tail + [line.rstrip()])[-15:]
+            if line.startswith("[metalfx]"):   # (what the upscaler says: shown as it comes)
+                print("    " + line.rstrip(), flush=True)
             m = GPU_LINE.match(line.strip())
             if m:
                 size = f"{m.group(1)}x{m.group(2)}"

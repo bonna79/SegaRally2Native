@@ -612,6 +612,11 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
         vkGetPhysicalDeviceFeatures2(gpu_, &query);
         present_wait_ = fid.presentId && fwait.presentWait;
     }
+    // MetalFX (SR2_METALFX): images whose memory Metal can see (as a heap), and
+    // timeline semaphores to order the Metal queue between two submissions
+    bool want_metal = getenv("SR2_METALFX") != nullptr && has_extension(dev_avail, "VK_EXT_external_memory_metal");
+    if (getenv("SR2_METALFX") && !want_metal) printf("[metalfx] the driver has no VK_EXT_external_memory_metal\n");
+    if (want_metal) dev_names.push_back("VK_EXT_external_memory_metal");
     if (present_wait_) {
         dev_names.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
         dev_names.push_back(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
@@ -675,6 +680,8 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
     f12.descriptorBindingSampledImageUpdateAfterBind = have12.descriptorBindingSampledImageUpdateAfterBind;
     if (with_ngx) f12.bufferDeviceAddress = have12.bufferDeviceAddress;   // NGX reads its own buffers through device addresses
     if (ray_query_) f12.bufferDeviceAddress = VK_TRUE;   // acceleration structures are built from buffer addresses
+    metal_interop_ = want_metal && have12.timelineSemaphore;
+    f12.timelineSemaphore = metal_interop_ ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.pNext = &f12;
     f13.dynamicRendering = VK_TRUE;
@@ -719,6 +726,7 @@ bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) 
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
     vkAllocateCommandBuffers(device_, &cai, &cmd_);
+    if (metal_interop_) vkAllocateCommandBuffers(device_, &cai, &cmd2_);
     VkSemaphoreCreateInfo semi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     vkCreateSemaphore(device_, &semi, nullptr, &acquired_);
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
@@ -875,7 +883,9 @@ void VkPresenter::frame(const RecordFn& record) {
     vkBeginCommandBuffer(cmd_, &bi);
     vk_image_barrier(cmd_, images_[index], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     current_image_ = images_[index];
+    split_ = false;
     record(cmd_, views_[index], extent_);
+    VkCommandBuffer cmd = split_ ? cmd2_ : cmd_;   // (split_frame: the frame's second part)
     double t2 = qpc_seconds();
     bool capture = !capture_path_.empty();
     if (capture) {
@@ -896,18 +906,18 @@ void VkPresenter::frame(const RecordFn& record) {
                                                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         vkAllocateMemory(device_, &mai, nullptr, &capture_memory_);
         vkBindBufferMemory(device_, capture_buffer_, capture_memory_, 0);
-        vk_image_barrier(cmd_, images_[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        vk_image_barrier(cmd, images_[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy c{};
         c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         c.imageExtent = {extent_.width, extent_.height, 1};
-        vkCmdCopyImageToBuffer(cmd_, images_[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buffer_, 1, &c);
-        vk_image_barrier(cmd_, images_[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        vkCmdCopyImageToBuffer(cmd, images_[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buffer_, 1, &c);
+        vk_image_barrier(cmd, images_[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     } else {
-        vk_image_barrier(cmd_, images_[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        vk_image_barrier(cmd, images_[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
-    vkEndCommandBuffer(cmd_);
+    vkEndCommandBuffer(cmd);
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -915,9 +925,20 @@ void VkPresenter::frame(const RecordFn& record) {
     si.pWaitSemaphores = &acquired_;
     si.pWaitDstStageMask = &wait_stage;
     si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd_;
+    si.pCommandBuffers = &cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &rendered_[index];
+    // (split: the image was acquired before the first part; this one waits for the Metal work)
+    VkTimelineSemaphoreSubmitInfo tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    uint64_t no_value = 0;
+    if (split_) {
+        si.pWaitSemaphores = &split_sem_;
+        tsi.waitSemaphoreValueCount = 1;
+        tsi.pWaitSemaphoreValues = &split_wait_;
+        tsi.signalSemaphoreValueCount = 1;
+        tsi.pSignalSemaphoreValues = &no_value;
+        si.pNext = &tsi;
+    }
     vkQueueSubmit(queue_, 1, &si, fence_);
 
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -965,6 +986,36 @@ void VkPresenter::frame(const RecordFn& record) {
         vkUnmapMemory(device_, capture_memory_);
         capture_path_.clear();
     }
+}
+
+VkCommandBuffer VkPresenter::split_frame(VkSemaphore sem, uint64_t signal_value, uint64_t wait_value) {
+    if (split_ || !cmd2_) return split_ ? cmd2_ : cmd_;
+    vkEndCommandBuffer(cmd_);
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    uint64_t values[2] = {0, signal_value};   // (the acquire semaphore is binary: its value is ignored)
+    VkTimelineSemaphoreSubmitInfo tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    tsi.waitSemaphoreValueCount = 1;
+    tsi.pWaitSemaphoreValues = values;
+    tsi.signalSemaphoreValueCount = 1;
+    tsi.pSignalSemaphoreValues = values + 1;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.pNext = &tsi;
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &acquired_;
+    si.pWaitDstStageMask = &wait_stage;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd_;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &sem;
+    vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+    vkResetCommandBuffer(cmd2_, 0);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd2_, &bi);
+    split_ = true;
+    split_sem_ = sem;
+    split_wait_ = wait_value;
+    return cmd2_;
 }
 
 bool VkPresenter::wait_present(uint64_t id, uint64_t timeout_ns) {
