@@ -20,7 +20,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # The macOS / Linux port's version (SegaRally2.app's version, the end of the build)
-PORT_VERSION="1.3"
+PORT_VERSION="1.3.1"
 
 CHECK_ONLY=0
 ZIP=""
