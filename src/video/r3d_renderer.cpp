@@ -689,6 +689,9 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     if (d.depth_only)
         for (auto& c : cbas) c.colorWriteMask = 0;
     uint32_t attachments = d.glow ? 3 : d.motion ? 2 : 1;
+#ifndef _WIN32
+    if (d.second) attachments = 2;
+#endif
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = attachments;
     cb.blendConstants[3] = d.ease;
@@ -700,6 +703,9 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
 
     VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkFormat formats[3] = {d.color, d.motion ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_UNDEFINED, VK_FORMAT_R8G8B8A8_UNORM};
+#ifndef _WIN32
+    if (d.second) formats[1] = d.color;
+#endif
     rend.colorAttachmentCount = attachments;
     rend.pColorAttachmentFormats = formats;
     rend.depthAttachmentFormat = !d.depth ? VK_FORMAT_UNDEFINED : d.stencil ? DEPTH_STENCIL : VK_FORMAT_D32_SFLOAT;
@@ -797,6 +803,11 @@ bool R3DRenderer::create_pipelines() {
     glow.color = VK_FORMAT_R8G8B8A8_UNORM;
     glow.additive = true;
     compose_glow_ = make_pipeline(glow);
+#ifndef _WIN32
+    PipelineDesc glow2 = glow;
+    glow2.second = true;
+    compose_glow2_ = make_pipeline(glow2);
+#endif
     ao_pass_ = make_pipeline({.vs = c_vs, .fs = ao_fs, .layout = ao_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT});
     ao_apply_ = make_pipeline({.vs = c_vs, .fs = aoa_fs, .layout = ao_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT,
                                .samples = samples_, .multiply = true});
@@ -2340,6 +2351,15 @@ void R3DRenderer::record_bloom(const Frame& f, const ComposePush& pc) {
         // A sky that is bright all over (Hoth's pale sky over the snow) has no
         // bright part to pick out: its glow would wash the whole picture white
         float sky_glow = world ? 0.6f * std::clamp((0.8f - back_luma_) / 0.3f, 0.0f, 1.0f) : 0.0f;
+#ifndef _WIN32
+        // The sky's glow and the diffusion's picture are the composition at
+        // this size in two modes, mostly the same work: done once, into both
+        // (compose.frag, scene_color), when both are wanted
+        const bool together = compose_glow2_ && sky_glow > 0;
+        diff_scene_drawn_ = false;
+#else
+        const bool together = false;
+#endif
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_);
         for (const Step& st : steps) {
             st.to->layout = VK_IMAGE_LAYOUT_UNDEFINED;   // fully rewritten
@@ -2366,7 +2386,7 @@ void R3DRenderer::record_bloom(const Frame& f, const ComposePush& pc) {
             float bp[4] = {1.0f / float(st.from->w), 1.0f / float(st.from->h), st.mode, spread};
             vkCmdPushConstants(cmd, bloom_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bp), bp);
             vkCmdDraw(cmd, 3, 1, 0, 0);
-            if (st.mode == 0 && sky_glow > 0) {
+            if (st.mode == 0 && sky_glow > 0 && !together) {
                 // The sky as the composition shows it (the game's or its replacement,
                 // with the fogs, minus what the 3D covers): its brightest part
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compose_glow_);
@@ -2378,6 +2398,41 @@ void R3DRenderer::record_bloom(const Frame& f, const ComposePush& pc) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_);
             }
             vkCmdEndRendering(cmd);
+#ifndef _WIN32
+            if (st.mode == 0 && together) {
+                // bloom_a_ goes on (its glow reduced, the sky's added); diff_a_ starts cleared
+                diff_a_.layout = VK_IMAGE_LAYOUT_UNDEFINED;   // fully rewritten
+                transition(cmd, diff_a_, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                VkRenderingAttachmentInfo two[2] = {{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO},
+                                                    {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}};
+                two[0].imageView = st.to->view;
+                two[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                two[1].imageView = diff_a_.view;
+                two[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                for (auto& a : two) {
+                    a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                }
+                VkRenderingInfo ti{VK_STRUCTURE_TYPE_RENDERING_INFO};
+                ti.renderArea = {{0, 0}, {st.to->w, st.to->h}};
+                ti.layerCount = 1;
+                ti.colorAttachmentCount = 2;
+                ti.pColorAttachments = two;
+                vkCmdBeginRendering(cmd, &ti);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compose_glow2_);
+                bind_compose_sets(cmd, compose_fx_inner_set_);   // (bloom_a_ and diff_a_ being drawn: stand-ins)
+                ComposePush gp = reduced(pc, *st.to);
+                gp.sky[1] = sky_glow;   // glow mode
+                gp.sky[3] = 3;          // and scene mode (record_diffusion)
+                gp.effects[0] = 0;      // (no diffusion of the diffusion)
+                vkCmdPushConstants(cmd, compose_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(gp), &gp);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                vkCmdEndRendering(cmd);
+                transition(cmd, diff_a_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                diff_scene_drawn_ = true;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_);
+            }
+#endif
             transition(cmd, *st.to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
     } else {
@@ -2389,7 +2444,14 @@ void R3DRenderer::record_bloom(const Frame& f, const ComposePush& pc) {
 void R3DRenderer::record_diffusion(const Frame& f, const ComposePush& pc) {
     VkCommandBuffer cmd = f.cmd;
     // Diffusion (BLOOM): the picture behind the HUD, then blurred across and down
+#ifndef _WIN32
+    const bool scene_drawn = diff_scene_drawn_;   // (by record_bloom, with the sky's glow)
+    diff_scene_drawn_ = false;
+#else
+    const bool scene_drawn = false;
+#endif
     if (bloom_strength_ > 0) {
+      if (!scene_drawn) {
         begin_quarter(cmd, diff_a_, VK_ATTACHMENT_LOAD_OP_CLEAR);   // cleared: the scene pass adds onto it
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compose_glow_);
         bind_compose_sets(cmd, compose_fx_inner_set_);   // (diff_a_ being drawn: a stand-in for it)
@@ -2400,6 +2462,7 @@ void R3DRenderer::record_diffusion(const Frame& f, const ComposePush& pc) {
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRendering(cmd);
         transition(cmd, diff_a_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_);
         for (int pass = 0; pass < 2; pass++) {
             Image& to = pass == 0 ? diff_b_ : diff_a_;
@@ -2710,7 +2773,8 @@ void R3DRenderer::shutdown() {
     vkDeviceWaitIdle(dev_);
 #ifndef _WIN32
     if (prepass_) vkDestroyPipeline(dev_, prepass_, nullptr);
-    prepass_ = VK_NULL_HANDLE;
+    if (compose_glow2_) vkDestroyPipeline(dev_, compose_glow2_, nullptr);
+    prepass_ = compose_glow2_ = VK_NULL_HANDLE;
 #endif
     for (auto p : {opaque_, translucent_, blob_, trans_depth_, shadow_, compose_measure_, compose_, bloom_, compose_glow_, ao_pass_, ao_apply_, ao_apply_glow_, alpha_taa_, car_probe_pass_})
         if (p) vkDestroyPipeline(dev_, p, nullptr);
