@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -28,6 +29,7 @@ struct Impl {
     id<MTLFXSpatialScaler> scaler = nil;
     id<MTLFXTemporalScaler> temporal = nil;
     float jitter_x = 0, jitter_y = 0;
+    uint32_t content_w = 0, content_h = 0;   // (temporal, dynamic resolution: the part drawn; 0 all)
     bool reset = true;
     uint32_t in_w = 0, in_h = 0, out_w = 0, out_h = 0;
     bool ready = false;
@@ -183,6 +185,16 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
                 d.motionTextureFormat = MTLPixelFormatRG16Float;
                 d.outputTextureFormat = MTLPixelFormatRGBA16Float;
                 d.autoExposureEnabled = hdr;   // (HDR lighting: colours above 1)
+                // Dynamic resolution: the part drawn may shrink to half each way
+                // (the renderer keeps to 70%), within what this GPU takes
+                d.inputContentPropertiesEnabled = YES;
+                float min_scale = float(out_w) / float(in_w), max_scale = 2.0f * min_scale;
+                if (@available(macOS 14.0, *)) {
+                    max_scale = std::min(max_scale, [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:m.mtl]);
+                    min_scale = std::max(min_scale, [MTLFXTemporalScalerDescriptor supportedInputContentMinScaleForDevice:m.mtl]);
+                }
+                d.inputContentMinScale = min_scale;
+                d.inputContentMaxScale = std::max(max_scale, min_scale);
                 m.temporal = [d newTemporalScalerWithDevice:m.mtl];
                 if (!m.temporal) return m.problem = "MetalFX made no temporal scaler", false;
                 color_use = m.temporal.colorTextureUsage;
@@ -235,8 +247,9 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
 bool Spatial::ready() const { return impl_->ready; }
 bool Spatial::temporal() const { return impl_->temporal != nil; }
 
-void Spatial::set_frame(float jitter_x, float jitter_y, bool reset) {
+void Spatial::set_frame(float jitter_x, float jitter_y, bool reset, uint32_t content_w, uint32_t content_h) {
     impl_->jitter_x = jitter_x, impl_->jitter_y = jitter_y;
+    impl_->content_w = content_w, impl_->content_h = content_h;
     if (reset) impl_->reset = true;
 }
 VkSemaphore Spatial::semaphore() const { return impl_->timeline; }
@@ -275,8 +288,8 @@ void Spatial::encode(uint64_t wait_value, uint64_t signal_value) {
                     t.depthTexture = m->depth;
                     t.motionTexture = m->motion;
                     t.outputTexture = m->own_output;
-                    t.inputContentWidth = m->in_w;
-                    t.inputContentHeight = m->in_h;
+                    t.inputContentWidth = m->content_w ? std::min(m->content_w, m->in_w) : m->in_w;
+                    t.inputContentHeight = m->content_h ? std::min(m->content_h, m->in_h) : m->in_h;
                     t.jitterOffsetX = m->jitter_x * js[0];
                     t.jitterOffsetY = m->jitter_y * js[1];
                     t.motionVectorScaleX = ms[0];
