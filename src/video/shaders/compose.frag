@@ -491,6 +491,12 @@ void main() {
         const bool back_hidden = false;
 #endif
         if (!back_hidden && (pc.hud.w > 0.5 || inside_43)) {
+#ifdef PORTABILITY
+            // Where a replacement picture shows, sky_layer replaces the layer's
+            // colour entirely: the xBR of the layer only where none does
+            ivec2 st = clamp(ivec2(floor(qb * vec2(SIZE_BACK))), ivec2(0), SIZE_BACK - 1);
+            if (SKIPPED(64) || texelFetch(sky_coords, st, 0).a < 0.5)
+#endif
             back = layer(layer2d_back, qb, SIZE_BACK);
             sky_layer(qb, sky_dx, sky_dy, back);
         }
