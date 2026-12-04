@@ -9,6 +9,7 @@ variant is from the default. The table also goes to out/gpu_bench.csv.
 Usage (from the game's folder):
     python3 tools/gpu_bench.py out/snap/snap_N.bin [more snapshots...]
     python3 tools/gpu_bench.py --reports 6 out/snap/snap_N.bin
+    python3 tools/gpu_bench.py --only "no prepass,no haze" out/snap/*.bin
 
 Snapshots without pressing anything: LW_SNAP_AT=first,every,count, for
 example LW_SNAP_AT=2400,600,4 ./SegaRally2 saves 5 snapshots in the race
@@ -98,9 +99,13 @@ def measure(exe, snap, args, reports, timeout):
 
 def main():
     argv = sys.argv[1:]
-    reports = 3
-    if len(argv) >= 2 and argv[0] == "--reports":
-        reports, argv = int(argv[1]), argv[2:]
+    reports, only = 3, None
+    while len(argv) >= 2 and argv[0] in ("--reports", "--only"):
+        if argv[0] == "--reports":
+            reports = int(argv[1])
+        else:   # --only "no prepass,no haze": the default and these
+            only = {"default"} | {v.strip() for v in argv[1].split(",")}
+        argv = argv[2:]
     if not argv:
         print(__doc__)
         return 1
@@ -113,6 +118,8 @@ def main():
         print(f"\n{name}  (ms per image; in brackets: against the default)")
         print(f"{'variant':16s}" + "".join(f"{p:>16s}" for p in PASSES))
         for var, args in VARIANTS:
+            if only is not None and var not in only:
+                continue
             avg, size, tail = measure(exe, snap, args, reports, 30 + reports * 15)
             if avg is None:
                 print(f"{var:16s}  no [gpu] lines; the game's last lines:")
