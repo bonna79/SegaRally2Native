@@ -23,6 +23,11 @@ layout(location = 10) in vec4 dust_light;   // DUST: the light bounced onto it (
 layout(set = 0, binding = 0) uniform usampler2D texture_ram;   // 2048x2048 R16_UINT
 layout(set = 0, binding = 1) uniform sampler2D replacements[];   // texture pack, RGBA8 with mips
 
+#ifdef PORTABILITY
+// The depth of the solid surfaces, drawn before the opaque pass (R3DRenderer::create_pipelines)
+layout(constant_id = 0) const bool PREPASS = false;
+#endif
+
 layout(push_constant) uniform Viewport {
     mat4 proj;
     vec4 sun;
@@ -550,6 +555,9 @@ void main() {
         return;
     }
     if ((flags & TRANSLATOR) != 0u) col.rgb *= 16.0;
+#ifdef PORTABILITY
+    if (PREPASS && (flags & (TEX_ALPHA | ALPHA_TEST)) != 0u) discard;   // (decided by the opaque pass alone)
+#endif
 
     // Sun shadow pass (fog_color.w < 0): only what stands near the ground casts
     // shadows; canopies and roofs high above would put whole scenes in the dark
@@ -558,9 +566,9 @@ void main() {
 
     vec4 t = vec4(1.0);
 #ifdef PORTABILITY
-    // The shadow pass writes depth only: the texture matters there just for
+    // The shadow pass (and the solid surfaces' depth, PREPASS) write depth only: the texture matters there just for
     // its alpha (and without TEX_ALPHA or ALPHA_TEST its alpha is taken as 1)
-    bool shadow_pass = vp.fog_color.w < 0.0;
+    bool shadow_pass = vp.fog_color.w < 0.0 || PREPASS;
     if ((flags & TEXTURED) != 0u && (!shadow_pass || (flags & (TEX_ALPHA | ALPHA_TEST)) != 0u)) {
 #else
     if ((flags & TEXTURED) != 0u) {
