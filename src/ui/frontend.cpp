@@ -168,6 +168,9 @@ const Frontend::OptionTab Frontend::OPTION_TABS[] = {
     {OPT_TELEMETRY, EXPERIENCE_TAB, L"EXPERIMENTAL"}, {OPT_TELEMETRY_FORMAT, EXPERIENCE_TAB}, {OPT_SYNC_MONITOR, EXPERIENCE_TAB},
     {OPT_DISPLAY, DISPLAY_TAB, L"SCREEN"}, {OPT_RESOLUTION, DISPLAY_TAB}, {OPT_ASPECT, DISPLAY_TAB}, {OPT_HUD_AREA, DISPLAY_TAB}, {OPT_SCALE, DISPLAY_TAB}, {OPT_MOTION, DISPLAY_TAB},
     {OPT_VSYNC, DISPLAY_TAB}, {OPT_MAXFPS, DISPLAY_TAB}, {OPT_BGFPS, DISPLAY_TAB}, {OPT_AA, DISPLAY_TAB},
+#ifdef __APPLE__
+    {OPT_UPSCALER, DISPLAY_TAB}, {OPT_UPSCALE_QUALITY, DISPLAY_TAB},
+#endif
     {OPT_SAT, DISPLAY_TAB, L"PICTURE"}, {OPT_GAMMA, DISPLAY_TAB}, {OPT_SHARPEN, DISPLAY_TAB},
     {OPT_SUN, LIGHTING_TAB, L"LIGHTING"}, {OPT_SHADOWS, LIGHTING_TAB}, {OPT_CAR_PROBES, LIGHTING_TAB}, {OPT_CAR_SHADOWS, LIGHTING_TAB}, {OPT_HDR, LIGHTING_TAB}, {OPT_AO, LIGHTING_TAB},
     {OPT_BLOOM, LIGHTING_TAB}, {OPT_HAZE, LIGHTING_TAB},
@@ -292,6 +295,24 @@ std::vector<Frontend::Item> Frontend::items() const {
                                                             : L".  Applies after a restart");
         wchar_t gamma_text[16];
         swprintf(gamma_text, 16, L"%.2f", settings.gamma / 100.0);
+#ifdef __APPLE__
+        static const wchar_t* const SHARPEN_LEVELS[4] = {L"OFF", L"LOW", L"MEDIUM", L"HIGH"};
+        static const wchar_t* const UPSCALERS[3] = {L"OFF", L"METALFX SPATIAL", L"METALFX TEMPORAL"};
+        static const wchar_t* const UPSCALER_HINTS[3] = {
+            L"The 3D drawn at the full size shown: the sharpest, the slowest",
+            L"Apple MetalFX: the 3D drawn smaller and enlarged frame by frame; fast and sharp",
+            L"Apple MetalFX temporal: also uses the previous frames, smooths the edges itself (not with MSAA); steadier, a little softer (try SHARPEN HIGH)"};
+        static const wchar_t* const QUALITIES[4] = {L"PERFORMANCE", L"BALANCED", L"QUALITY", L"NATIVE"};
+        static const wchar_t* const QUALITY_HINTS[4] = {L"The 3D drawn at 67% of the size: the fastest, the softest",
+                                                        L"The 3D drawn at 75% of the size", L"The 3D drawn at 85% of the size",
+                                                        L"The 3D drawn at the full size, MetalFX only smooths the edges: the sharpest, the heaviest (for the faster Macs)"};
+        const int quality = std::clamp(settings.upscale_quality, 0, settings.upscaler == 2 ? 3 : 2);
+        const wchar_t* const restart_hint = L".  Applies after a restart (offered when you leave the settings)";
+        std::wstring upscaler_hint = std::wstring(UPSCALER_HINTS[std::clamp(settings.upscaler, 0, 2)]) +
+                                     (settings.upscaler != upscaler_at_launch ? restart_hint : L".  Applies after a restart");
+        std::wstring quality_hint = std::wstring(QUALITY_HINTS[quality]) +
+                                    (settings.upscale_quality != quality_at_launch ? restart_hint : L".  Applies after a restart");
+#endif
         static const wchar_t* const RT_MODES[3] = {L"OFF", L"SHADOWS", L"SHADOWS + AO"};
         static const wchar_t* const GI_HINTS[2] = {
             L"Only the sun's direct light and the light of the sky",
@@ -416,8 +437,16 @@ std::vector<Frontend::Item> Frontend::items() const {
                 {OPT_SAT, L"COLOR SATURATION", std::to_wstring(settings.saturation) + L"%",
                  L"How vivid the colours are (100% = original)"},
                 {OPT_GAMMA, L"GAMMA", gamma_text, L"Brightness of the mid-tones (1.00 = original)"},
+#ifdef __APPLE__
+                {OPT_SHARPEN, L"SHARPEN", settings.sharpen ? SHARPEN_LEVELS[std::clamp(settings.sharpen_level, 1, 3)] : L"OFF",
+                 L"Brings back texture detail after the edge smoothing, without halos (HIGH: for the TEMPORAL upscaler)"},
+                {OPT_UPSCALER, L"UPSCALER", UPSCALERS[std::clamp(settings.upscaler, 0, 2)], upscaler_hint},
+                {OPT_UPSCALE_QUALITY, L"UPSCALER QUALITY", settings.upscaler ? QUALITIES[quality] : L"N/A",
+                 quality_hint, settings.upscaler != 0},
+#else
                 {OPT_SHARPEN, L"SHARPEN", on_off(settings.sharpen),
                  L"Brings back texture detail after the edge smoothing, without halos"},
+#endif
                 {OPT_TELEMETRY, L"TELEMETRY", on_off(settings.telemetry),
                  L"Enable telemetry for use with motion simulators and haptics"},
                 {OPT_TELEMETRY_FORMAT, L"TELEMETRY FORMAT",
@@ -705,7 +734,26 @@ void Frontend::activate(const Item& it, int dir) {
         settings.object_distance = 100 + (settings.object_distance - 100 + 50 * dir + 200) % 200;
         push(Action::SettingsChanged);
         break;
+#ifdef __APPLE__
+    case OPT_SHARPEN: {   // OFF, LOW, MEDIUM, HIGH
+        int i = (settings.sharpen ? std::clamp(settings.sharpen_level, 1, 3) : 0) + dir;
+        i = (i + 4) % 4;
+        settings.sharpen = i != 0;
+        if (i) settings.sharpen_level = i;
+        push(Action::SettingsChanged);
+        break;
+    }
+    case OPT_UPSCALER: settings.upscaler = (settings.upscaler + dir + 3) % 3; push(Action::SettingsChanged); break;
+    case OPT_UPSCALE_QUALITY:
+        if (settings.upscaler) {   // NATIVE only with TEMPORAL
+            int n = settings.upscaler == 2 ? 4 : 3;
+            settings.upscale_quality = (std::clamp(settings.upscale_quality, 0, n - 1) + dir + n) % n;
+            push(Action::SettingsChanged);
+        }
+        break;
+#else
     case OPT_SHARPEN: settings.sharpen = !settings.sharpen; push(Action::SettingsChanged); break;
+#endif
     case OPT_HUD: settings.hd_hud = !settings.hd_hud; push(Action::SettingsChanged); break;
     case OPT_LIVERIES: settings.hd_liveries = !settings.hd_liveries; push(Action::SettingsChanged); break;
     case OPT_MOTION:
@@ -1102,6 +1150,13 @@ std::wstring Frontend::restart_list() const {
     if (settings.render_scale != scale_at_launch) list = L"RENDER SCALE " + std::to_wstring(settings.render_scale) + L"%";
     if (settings.aa != aa_at_launch)
         list += (list.empty() ? L"" : L" and ") + std::wstring(L"ANTI-ALIASING ") + AA_NAMES[std::clamp(settings.aa, 0, 7)];
+#ifdef __APPLE__
+    static const wchar_t* const UPSCALER_NAMES[3] = {L"UPSCALER OFF", L"METALFX SPATIAL", L"METALFX TEMPORAL"};
+    static const wchar_t* const QUALITY_NAMES[4] = {L"PERFORMANCE", L"BALANCED", L"QUALITY", L"NATIVE"};
+    if (settings.upscaler != upscaler_at_launch || (settings.upscaler && settings.upscale_quality != quality_at_launch))
+        list += (list.empty() ? L"" : L" and ") + std::wstring(UPSCALER_NAMES[std::clamp(settings.upscaler, 0, 2)]) +
+                (settings.upscaler ? std::wstring(L" ") + QUALITY_NAMES[std::clamp(settings.upscale_quality, 0, settings.upscaler == 2 ? 3 : 2)] : L"");
+#endif
     if (settings.experience != (arcade ? 1 : 0))
         list += (list.empty() ? L"" : L" and ") + std::wstring(L"EXPERIENCE ") +
                 (settings.experience ? L"ARCADE ORIGINAL" : L"PC EDITION");
@@ -1333,7 +1388,13 @@ bool Frontend::first_value(Id id) {
     case OPT_OBJECTS: s.object_distance = 100; break;
     case OPT_SAT: s.saturation = 0; break;
     case OPT_GAMMA: s.gamma = 50; break;
+#ifdef __APPLE__
+    case OPT_SHARPEN: s.sharpen = false; break;   // (OFF, LOW, MEDIUM, HIGH)
+    case OPT_UPSCALER: s.upscaler = 0; break;
+    case OPT_UPSCALE_QUALITY: s.upscale_quality = 0; break;
+#else
     case OPT_SHARPEN: s.sharpen = true; break;
+#endif
     case OPT_HUD: s.hd_hud = true; break;
     case OPT_LIVERIES: s.hd_liveries = true; break;
     case OPT_VIBRATION: s.vibration = 0; break;
@@ -2935,7 +2996,12 @@ void Frontend::draw_options_page(const std::vector<Item>& list, bool over_game) 
                 }
             }
         }
-        if ((it.id == OPT_SCALE && settings.render_scale != scale_at_launch) || (it.id == OPT_AA && settings.aa != aa_at_launch)) {
+        bool pending = (it.id == OPT_SCALE && settings.render_scale != scale_at_launch) || (it.id == OPT_AA && settings.aa != aa_at_launch);
+#ifdef __APPLE__
+        pending = pending || (it.id == OPT_UPSCALER && settings.upscaler != upscaler_at_launch) ||
+                  (it.id == OPT_UPSCALE_QUALITY && settings.upscaler && settings.upscale_quality != quality_at_launch);
+#endif
+        if (pending) {
             // changed, waiting for a restart
             int tx = rows_x0 + lw + U(14), tw = measure(ROW, U(15), L"RESTART") + U(16);
             fill(tx, cy - U(11), tx + tw, cy + U(11), 0x6A2A24, 1);

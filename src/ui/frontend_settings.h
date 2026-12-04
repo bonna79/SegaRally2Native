@@ -44,6 +44,15 @@ struct FrontendSettings {
     // cones... appear from: 250, 200, 150 or 100 (the arcade's)
     int object_distance = 250;
     bool sharpen = true;   // contrast adaptive sharpening
+#ifdef __APPLE__
+    int sharpen_level = 2;   // SHARPEN's strength when on: 1 LOW, 2 MEDIUM (0.5, as before), 3 HIGH
+    // UPSCALER (next launch): 0 OFF, 1 MetalFX SPATIAL, 2 MetalFX TEMPORAL (jittered
+    // 3D, motion vectors and depth; its own edge smoothing). UPSCALER QUALITY: the
+    // 3D drawn at 0 PERFORMANCE 67%, 1 BALANCED 75%, 2 QUALITY 85% of the size shown,
+    // 3 NATIVE 100% (TEMPORAL only: its edge smoothing, no enlarging; SPATIAL takes it as QUALITY)
+    int upscaler = 1;
+    int upscale_quality = 1;
+#endif
     bool hd_hud = true;    // redrawn HUD and game screens (false: the ROM's own graphics)
     bool hd_liveries = true;   // the cars' redone paint, textures/*.png (false: the ROM's own textures)
     // The arcade's difficulty, in the game's own numbering (bits 19-21 of the

@@ -257,7 +257,7 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
             printf("[metalfx] the 3D drawn at %.0f%% of the size shown, then MetalFX's %s upscaler\n", pct,
                    mfx_temporal_ ? "temporal" : "spatial");
         }
-        if (upscale_ == 1.0f) {
+        if (upscale_ == 1.0f && !mfx_temporal_) {   // (the temporal one at 100%: its edge smoothing alone)
             delete mfx_;
             mfx_ = nullptr;
             mfx_temporal_ = false;

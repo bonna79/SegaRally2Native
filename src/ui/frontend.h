@@ -64,6 +64,9 @@ public:
     bool arcade = false;    // ARCADE ORIGINAL is running: no main menu, a pause of its own
     int aa_at_launch = 0;   // anti-aliasing the renderer was started with
     int scale_at_launch = 100;   // RENDER SCALE the renderer was started with
+#ifdef __APPLE__
+    int upscaler_at_launch = 1, quality_at_launch = 1;   // UPSCALER and UPSCALER QUALITY the renderer was started with
+#endif
     std::vector<std::pair<int, int>> resolutions;   // the monitor's (app.cpp, VkPresenter::display_modes)
     int client_w = 0, client_h = 0, desktop_w = 0, desktop_h = 0;   // the window's inside, the desktop (app.cpp)
     int refresh_hz = 60;                            // the monitor's (MAX FPS MONITOR)
@@ -158,6 +161,9 @@ private:
         OPT_SAT, OPT_GAMMA, OPT_MOTION, OPT_VIBRATION, OPT_RT, OPT_MENU_MUSIC, OPT_REFLECT, OPT_GI, OPT_DUST, OPT_OBJECTS, OPT_TELEMETRY, OPT_TELEMETRY_FORMAT, OPT_SYNC_MONITOR,
         OPT_CONNECTED, OPT_TRIGGERS, OPT_PROMPTS, OPT_RESOLUTION, OPT_SCALE, OPT_VSYNC, OPT_MAXFPS, OPT_BGFPS,
         OPT_EXPERIENCE, OPT_ASPECT, OPT_ARCADE_ASPECT, OPT_HUD_AREA,
+#ifdef __APPLE__
+        OPT_UPSCALER, OPT_UPSCALE_QUALITY,   // macOS: MetalFX
+#endif
         OPT_BIND,    // CONTROLS: one row per bind_lines entry (Item::index)
         OPT_WHEEL,   // CONTROLS > WHEEL: one row per wheel_lines entry (Item::index)   // OPT_ARCADE_ASPECT: ARCADE ORIGINAL's, under EXPERIENCE
     };
