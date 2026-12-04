@@ -557,7 +557,14 @@ void main() {
     if (vp.fog_color.w < 0.0 && glow_sprite(flags)) discard;   // (a camera flash casts no shadow)
 
     vec4 t = vec4(1.0);
+#ifdef PORTABILITY
+    // The shadow pass writes depth only: the texture matters there just for
+    // its alpha (and without TEX_ALPHA or ALPHA_TEST its alpha is taken as 1)
+    bool shadow_pass = vp.fog_color.w < 0.0;
+    if ((flags & TEXTURED) != 0u && (!shadow_pass || (flags & (TEX_ALPHA | ALPHA_TEST)) != 0u)) {
+#else
     if ((flags & TEXTURED) != 0u) {
+#endif
         t = sample_texture(duv_dx, duv_dy);
         if ((flags & INVERT_RGB) != 0u) t.rgb = 1.0 - t.rgb;
         if ((flags & (TEX_ALPHA | ALPHA_TEST)) == 0u) t.a = 1.0;
@@ -592,6 +599,12 @@ void main() {
     bool effect = vp.fog_color.w >= 0.0 &&
                   (flags & (WORLD | TEXTURED | LUMINOUS | TEX_ALPHA | SPECULAR | CAR | ACTOR)) == (WORLD | TEXTURED | LUMINOUS | TEX_ALPHA);
     if ((flags & TEX_ALPHA) != 0u && (vp.quality.x > 0.0 ? c.a < 1.0 || effect : c.a >= 1.0 && !effect)) discard;
+#ifdef PORTABILITY
+    // (the shadow pass: kept or discarded is all it needs; the lighting
+    // below, with nothing to write it to, was worked out for each texel of
+    // the shadow map all the same)
+    if (shadow_pass) return;
+#endif
 
     vec3 n = normal;
     float s = 0.0;
