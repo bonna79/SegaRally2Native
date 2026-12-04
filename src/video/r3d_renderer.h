@@ -131,6 +131,7 @@ public:
     std::string worst_gpu_frame();
     // Contrast adaptive sharpening of the 3D image: 0 = off, 1 = strongest
     void set_sharpen(float amount) { sharpen_ = amount; }
+    float compose_sharpen() const;
     // FXAA over the finished 3D image (compose.frag): cheap edge smoothing for cards without DLAA
     void set_fxaa(bool on) { fxaa_ = on; }
 #ifdef __APPLE__

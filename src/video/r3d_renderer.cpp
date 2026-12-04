@@ -2571,6 +2571,16 @@ bool R3DRenderer::sr2_between_screens() const {
     return !scene_ || std::none_of(scene_->viewports.begin(), scene_->viewports.end(), [](const R3DViewport& v) { return v.world; });
 }
 
+// SHARPEN's strength (0.5 when on); SR2_SHARPEN=N (0 to 1): another, to try
+// (macOS: with MetalFX's temporal upscaler)
+float R3DRenderer::compose_sharpen() const {
+#ifdef __APPLE__
+    static const char* e = getenv("SR2_SHARPEN");
+    if (e) return std::clamp(float(atof(e)), 0.0f, 1.0f);
+#endif
+    return sharpen_;
+}
+
 R3DRenderer::ComposePush R3DRenderer::compose_push(const Frame& f) const {
     static_assert(sizeof(ComposePush) == 112, "compose.frag push constant block");
     const VkExtent2D extent = f.extent;
@@ -2580,7 +2590,7 @@ R3DRenderer::ComposePush R3DRenderer::compose_push(const Frame& f) const {
     const bool sr2_on = sr2_hud_on();
     ComposePush pc{.scale = {lay.view_w * lay.scale * lay.px_aspect / W, SCREEN_H * lay.scale / H},
                    .offset = {lay.ox / W, lay.oy / H},
-                   .sharpen = {sharpen_, fxaa() ? 1.0f : 0.0f},
+                   .sharpen = {compose_sharpen(), fxaa() ? 1.0f : 0.0f},
                    .window = {W, H},
                    .layer2d = {lay.game_x0 / lay.view_w, SCREEN_W / lay.view_w},
                    .filter2d = {smooth_2d_ ? 1.0f : 0.0f, lay.scale},
