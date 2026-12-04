@@ -581,6 +581,12 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, d.vs, "main"};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, d.fs, "main"};
+#ifndef _WIN32
+    const VkBool32 prepass = VK_TRUE;
+    VkSpecializationMapEntry prepass_entry{0, 0, sizeof(VkBool32)};
+    VkSpecializationInfo prepass_spec{1, &prepass_entry, sizeof(VkBool32), &prepass};
+    if (d.prepass) stages[1].pSpecializationInfo = &prepass_spec;
+#endif
 
     VkVertexInputBindingDescription binding{0, sizeof(R3DVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attrs[9] = {
@@ -746,6 +752,24 @@ bool R3DRenderer::create_pipelines() {
     PipelineDesc trans_depth = world;
     trans_depth.depth_only = true;
     trans_depth_ = make_pipeline(trans_depth);
+#ifndef _WIN32
+    // Apple GPUs (tile-based) shade every surface drawn over another one,
+    // in full, when the shader may discard (r3d.frag may): the hidden ones
+    // too. The solid surfaces' depth first, then the opaque pass as it is
+    // (greater or equal): what lies behind a solid surface fails the depth
+    // test before it is shaded. The alpha-tested and texture-alpha surfaces
+    // are left out of the depth drawn first, so what is kept or discarded is
+    // decided once, by the opaque pass, as before. Not with MSAA (its
+    // coverage) nor DLAA (its alpha noise); SR2_NO_PREPASS=1 turns it off
+    static const bool no_prepass = getenv("SR2_NO_PREPASS") && atoi(getenv("SR2_NO_PREPASS")) == 1;
+    if (samples_ == VK_SAMPLE_COUNT_1_BIT && !motion && !no_prepass) {
+        PipelineDesc pre = world;
+        pre.depth_only = true;
+        pre.prepass = true;
+        prepass_ = make_pipeline(pre);
+        printf("[video] solid surfaces' depth drawn first%s\n", prepass_ ? "" : ": the pipeline failed, without it");
+    }
+#endif
     // The game's dark patch under each car (its shadow), made of several
     // shapes laid over each other: blended over one another they came out
     // nearly black. It is blended once at each pixel instead, with the
@@ -1922,7 +1946,15 @@ void R3DRenderer::record_world(const Frame& f) {
                     bind_r3d_sets(cmd, r3d_aux_set_);   // now with the world depth
                 }
                 if (step == 1) continue;
+#ifndef _WIN32
+                // (the opaque step twice with the depth drawn first: prepass_, then opaque_)
+                const int subs = pass == 0 && prepass_ ? 2 : 1;
+                for (int sub = 0; sub < subs; sub++) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  pass == 1 ? translucent_ : subs == 2 && sub == 0 ? prepass_ : opaque_);
+#else
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass == 0 ? opaque_ : translucent_);
+#endif
                 for (size_t k = i; k < j; k++) {
                     const R3DViewport& v = vps[k];
                     uint32_t count = pass == 0 ? v.opaque_count : v.trans_count;
@@ -2036,6 +2068,9 @@ void R3DRenderer::record_world(const Frame& f) {
                     draw_runs(translucent_, blob_);
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, translucent_);
                 }
+#ifndef _WIN32
+                }
+#endif
             }
             i = j;
         }
@@ -2673,6 +2708,10 @@ void R3DRenderer::gpu_time_mark(VkCommandBuffer cmd, uint32_t index) {
 void R3DRenderer::shutdown() {
     if (!dev_) return;
     vkDeviceWaitIdle(dev_);
+#ifndef _WIN32
+    if (prepass_) vkDestroyPipeline(dev_, prepass_, nullptr);
+    prepass_ = VK_NULL_HANDLE;
+#endif
     for (auto p : {opaque_, translucent_, blob_, trans_depth_, shadow_, compose_measure_, compose_, bloom_, compose_glow_, ao_pass_, ao_apply_, ao_apply_glow_, alpha_taa_, car_probe_pass_})
         if (p) vkDestroyPipeline(dev_, p, nullptr);
     dlaa_.shutdown();
