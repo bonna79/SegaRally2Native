@@ -223,7 +223,7 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
         fxaa_ = true;
     }
 #ifdef __APPLE__
-    // MetalFX: SR2_METALFX=1 draws the 3D at 67% of the size shown each way,
+    // MetalFX: SR2_METALFX=1 draws the 3D at 75% of the size shown each way,
     // SR2_METALFX=N at N%
     if (const char* e = getenv("SR2_METALFX"); e && !dlaa_.ready()) {
         mfx_ = new metalfx::Spatial;
@@ -234,7 +234,7 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
             printf("[metalfx] off: the driver cannot export the 3D image to Metal\n");
         else {
             float pct = float(atof(e));
-            pct = pct <= 1.0f ? 67.0f : std::clamp(pct, 34.0f, 100.0f);
+            pct = pct <= 1.0f ? 75.0f : std::clamp(pct, 34.0f, 100.0f);
             upscale_ = 100.0f / pct;
             printf("[metalfx] the 3D drawn at %.0f%% of the size shown, then MetalFX's spatial upscaler\n", pct);
         }
