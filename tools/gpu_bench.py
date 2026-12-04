@@ -45,6 +45,7 @@ VARIANTS = [
     ("no prepass", ["SR2_NO_PREPASS=1"]),   # (NAME=VALUE: an environment variable)
     ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
     ("metalfx 75", ["SR2_METALFX=75"]),
+    ("metalfx 75 rgba16", ["SR2_METALFX=75", "SR2_METALFX_LIGHT=0"]),   # (the output in 8 bytes a pixel, as in 1.1's PR 21)
 ]
 # --replay leaves save/settings.ini out (the code's defaults, MSAA 4x): as the
 # game starts on a Mac (no NVIDIA card, nothing saved), FXAA

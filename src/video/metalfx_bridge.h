@@ -36,9 +36,10 @@ public:
     void shutdown();
     // The images to share: input (the 3D image, RGBA16F) and output (the
     // upscaled image, RGBA16F), each alone in memory exported as a Metal heap
-    // (dedicated allocation). hdr: colours above 1 (HDR lighting)
+    // (dedicated allocation). hdr: colours above 1 (HDR lighting). light: the
+    // output in 4 bytes a pixel (B10G11R11 float, no alpha) instead of 8 (RGBA16F)
     bool set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkDeviceMemory output, uint32_t out_w,
-                    uint32_t out_h, bool hdr);
+                    uint32_t out_h, bool hdr, bool light = false);
     bool ready() const;
     // Whether this GPU and driver can export an image of this format and usage
     bool can_export(VkFormat format, VkImageUsageFlags usage) const;

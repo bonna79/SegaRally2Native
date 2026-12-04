@@ -868,7 +868,7 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     for (Image* img : {&glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &diff_a_, &diff_b_})
         destroy_image(*img);
 #ifdef __APPLE__
-    if (mfx_) create_shared_image(color_, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (mfx_) create_shared_image(color_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     else
 #endif
     create_image(color_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -1014,8 +1014,11 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     // MetalFX: the composition takes the upscaled colour, and the alpha (where
     // the 2D shows through) from the 3D image itself
     if (mfx_) {
-        if (color_.memory && create_shared_image(mfx_out_, up_w, up_h, VK_IMAGE_USAGE_SAMPLED_BIT) &&
-            mfx_->set_images(color_.memory, w, h, mfx_out_.memory, up_w, up_h, hdr_)) {
+        // (SR2_METALFX_LIGHT=0: the output in RGBA16F, twice the bytes the composition reads)
+        static const bool light = !getenv("SR2_METALFX_LIGHT") || atoi(getenv("SR2_METALFX_LIGHT")) != 0;
+        const VkFormat out_format = light ? VK_FORMAT_B10G11R11_UFLOAT_PACK32 : VK_FORMAT_R16G16B16A16_SFLOAT;
+        if (color_.memory && create_shared_image(mfx_out_, up_w, up_h, out_format, VK_IMAGE_USAGE_SAMPLED_BIT) &&
+            mfx_->set_images(color_.memory, w, h, mfx_out_.memory, up_w, up_h, hdr_, light)) {
             bind_scene_image(mfx_out_.view, color_.alpha_view);
         } else {   // the plain image from the next frame on, at the full size
             printf("[metalfx] off: %s\n", mfx_->problem().c_str());
@@ -2875,13 +2878,13 @@ void R3DRenderer::shutdown() {
 
 #ifdef __APPLE__
 // An image alone in memory that Metal can see (exported as a Metal heap: metalfx_bridge.h)
-bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage) {
     VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
     ei.handleTypes = metalfx::HANDLE_TYPE_MTLHEAP;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.pNext = &ei;
     ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    ii.format = format;
     ii.extent = {w, h, 1};
     ii.mipLevels = ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;

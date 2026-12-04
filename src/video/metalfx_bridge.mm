@@ -55,9 +55,10 @@ struct Impl {
         }
         return (__bridge id<MTLHeap>)handle;
     }
-    id<MTLTexture> placed(id<MTLHeap> heap, uint32_t w, uint32_t h, MTLTextureUsage usage, const char* what) {
+    id<MTLTexture> placed(id<MTLHeap> heap, uint32_t w, uint32_t h, MTLPixelFormat format, MTLTextureUsage usage,
+                          const char* what) {
         if (!heap) return nil;
-        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                       width:w
                                                                                      height:h
                                                                                   mipmapped:NO];
@@ -137,7 +138,8 @@ bool Spatial::can_export(VkFormat format, VkImageUsageFlags usage) const {
 }
 
 bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkDeviceMemory output, uint32_t out_w,
-                         uint32_t out_h, bool hdr) {
+                         uint32_t out_h, bool hdr, bool light) {
+    const MTLPixelFormat out_format = light ? MTLPixelFormatRG11B10Float : MTLPixelFormatRGBA16Float;
     Impl& m = *impl_;
     m.ready = false;
     if (!m.timeline) return false;
@@ -160,17 +162,17 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
             d.outputWidth = out_w;
             d.outputHeight = out_h;
             d.colorTextureFormat = MTLPixelFormatRGBA16Float;
-            d.outputTextureFormat = MTLPixelFormatRGBA16Float;
+            d.outputTextureFormat = out_format;
             d.colorProcessingMode =
                 hdr ? MTLFXSpatialScalerColorProcessingModeHDR : MTLFXSpatialScalerColorProcessingModePerceptual;
             m.scaler = [d newSpatialScalerWithDevice:m.mtl];
             if (!m.scaler) return m.problem = "MetalFX made no spatial scaler", false;
-            m.input = m.placed(m.in_heap, in_w, in_h,
+            m.input = m.placed(m.in_heap, in_w, in_h, MTLPixelFormatRGBA16Float,
                                m.scaler.colorTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget,
                                "input");
-            m.output = m.placed(m.out_heap, out_w, out_h, MTLTextureUsageShaderRead, "output");
+            m.output = m.placed(m.out_heap, out_w, out_h, out_format, MTLTextureUsageShaderRead, "output");
             if (!m.input || !m.output) return m.problem = "no Metal texture over the images' memory", false;
-            MTLTextureDescriptor* od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+            MTLTextureDescriptor* od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:out_format
                                                                                            width:out_w
                                                                                           height:out_h
                                                                                        mipmapped:NO];
@@ -181,7 +183,8 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
             m.in_w = in_w, m.in_h = in_h, m.out_w = out_w, m.out_h = out_h;
             m.ready = true;
             m.problem.clear();
-            printf("[metalfx] spatial upscale %ux%u -> %ux%u (%s)\n", in_w, in_h, out_w, out_h, hdr ? "HDR" : "perceptual");
+            printf("[metalfx] spatial upscale %ux%u -> %ux%u (%s, output %s)\n", in_w, in_h, out_w, out_h,
+                   hdr ? "HDR" : "perceptual", light ? "RG11B10F" : "RGBA16F");
             return true;
         }
     }
