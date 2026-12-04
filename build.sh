@@ -187,7 +187,12 @@ PYICD
     fi
     # Signed again as a whole (ad hoc): the copied libraries keep working inside it
     if command -v codesign >/dev/null 2>&1; then
-        codesign --force --deep --sign - "$app" >/dev/null 2>&1 || echo "      (codesign failed: the app may not start)"
+        xattr -cr "$app" 2>/dev/null || true   # (Finder data and quarantine flags stop codesign)
+        local err
+        if ! err="$(codesign --force --deep --sign - "$app" 2>&1)"; then
+            echo "      codesign failed, the app may not start:"
+            printf '%s\n' "$err" | sed 's/^/        /' | tail -5
+        fi
     fi
     touch "$app"   # Finder picks up the new bundle
 }

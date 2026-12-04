@@ -37,6 +37,10 @@ void console_app_folder_setup() {
     // SDL_GetBasePath: the app's Contents/Resources/ when run from an app
     const char* base = SDL_GetBasePath();
     if (!base) return;
+    // Only inside an app (…/X.app/Contents/Resources/): ./SegaRally2 in the
+    // repository folder, which has data/ and res/ too, stays where it is
+    std::string b = base;
+    if (b.find(".app/Contents/Resources") == std::string::npos) return;
     fs::path resources = base;
     std::error_code ec;
     if (!fs::exists(resources / "data" / "crom.bin", ec) || !fs::exists(resources / "res", ec)) return;   // not a self-contained app
