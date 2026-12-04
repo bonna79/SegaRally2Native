@@ -111,4 +111,8 @@ Full screen: fn+F11 or Option+Return. Opening the app from Finder also gives mac
 - **"Vulkan" errors when building or starting**: install the LunarG Vulkan SDK in `~/VulkanSDK`, then run `./build.sh` again.
 - **The game's log**: `~/Library/Application Support/SegaRally2Native/run.log`. Seconds with dropped frames go to `out/slow.log` in the same folder.
 
+## Thanks
+
+A big thank you to **[snicolast](https://github.com/snicolast)** for the huge work on **[Sega Rally 2 Native](https://github.com/snicolast/SegaRally2Native)**: the recompiled game, the Vulkan renderer, the menus and everything this port is built on. This macOS port only adds the Mac side; all the credit for the game goes there.
+
 Sega Rally 2 is a trademark of SEGA. This is a fan project, not affiliated with or endorsed by SEGA.
