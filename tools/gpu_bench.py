@@ -51,6 +51,7 @@ VARIANTS = [
     ("compose -bloom", ["SR2_COMPOSE_SKIP=16"]),
     ("compose -fog", ["SR2_COMPOSE_SKIP=32"]),
     ("compose -all", ["SR2_COMPOSE_SKIP=63"]),
+    ("compose before", ["SR2_COMPOSE_SKIP=64"]),   # (the same picture, without the speed-ups)
     ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
     ("metalfx 75", ["SR2_METALFX=75"]),
 ]

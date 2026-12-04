@@ -825,7 +825,8 @@ bool R3DRenderer::create_pipelines() {
     // (SR2_COMPOSE_SKIP=N: parts of the final composition left out, to measure them: compose.frag)
     PipelineDesc final_compose = compose;
     final_compose.skip = getenv("SR2_COMPOSE_SKIP") ? atoi(getenv("SR2_COMPOSE_SKIP")) : 0;
-    if (final_compose.skip) printf("[video] composition without parts %d (a measurement: the picture is wrong)\n", final_compose.skip);
+    if (final_compose.skip == 64) printf("[video] composition as before its speed-ups (a measurement)\n");
+    else if (final_compose.skip) printf("[video] composition without parts %d (a measurement: the picture is wrong)\n", final_compose.skip);
     compose_ = make_pipeline(final_compose);
 #else
     compose_ = make_pipeline(compose);

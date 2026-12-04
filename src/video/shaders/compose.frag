@@ -53,7 +53,8 @@ layout(push_constant) uniform Compose {
 // To measure the composition part by part (SR2_COMPOSE_SKIP=N, gpu_bench.py):
 // the parts whose bit is set are left out of the final composition (the picture
 // is then wrong). 1 FXAA and sharpening, 2 back layers, 4 front layer and text,
-// 8 the foreground's replacement pictures, 16 bloom and diffusion, 32 scroll fog
+// 8 the foreground's replacement pictures, 16 bloom and diffusion, 32 scroll fog;
+// 64: the composition as before its speed-ups (the same picture, to compare)
 layout(constant_id = 1) const int SKIP = 0;
 #define SKIPPED(bit) ((SKIP & (bit)) != 0)
 #else
@@ -536,7 +537,10 @@ void main() {
                 pic_pos = vec2(-1.0);
             }
             front = none ? vec4(0.0) : front_layer(fq);
+            if (SKIPPED(64)) {   // (as before, to compare: gpu_bench "compose before")
 #else
+            {
+#endif
             if (to_left <= 0.0 && to_right >= 496.0) {
                 front = front_layer(q);
             } else if (xl >= 0.0 && xl < to_left) {
@@ -551,7 +555,7 @@ void main() {
                 front = vec4(0.0);
                 pic_pos = vec2(-1.0);
             }
-#endif
+            }
         } else {
             front = SKIPPED(4) ? vec4(0.0) : front_layer(q);
         }
@@ -561,7 +565,12 @@ void main() {
 #ifdef PORTABILITY
         // (none of it behind a fully opaque 3D pixel, where the back layers
         // never show, and the fog's light only where there is fog)
-        if (!back_hidden) {
+        if (SKIPPED(64)) {   // (as before, to compare)
+            back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
+                                                                                   : vec3(1.0));
+            if (pc.hud.y > 0.5 && atm.view.x != 0.0 && back.a > 0.0)
+                back.rgb = tone_curve(back.rgb / back.a * exposure()) * back.a;
+        } else if (!back_hidden) {
             if (!SKIPPED(32) && scroll_fog_amount(p) > 0.0)
                 back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
                                                                                        : vec3(1.0));
