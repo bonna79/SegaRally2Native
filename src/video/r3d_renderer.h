@@ -129,6 +129,11 @@ public:
     void set_global_illumination(int level) { gi_ = level ? 1 : 0; }   // the sun's light bounced once off the world (with ray tracing): 0 off, 1 on
     // The slowest image on the GPU since the last call, pass by pass (out/slow.log)
     std::string worst_gpu_frame();
+#ifdef __APPLE__
+    // The graphics card's time per image lately (ms): the slowest, fading
+    // away over a few seconds (app.cpp: whether the image queue can be shortened)
+    double recent_gpu_ms() const { return gpu_recent_ms_; }
+#endif
     // Contrast adaptive sharpening of the 3D image: 0 = off, 1 = strongest
     void set_sharpen(float amount) { sharpen_ = amount; }
     float compose_sharpen() const;
@@ -314,6 +319,9 @@ private:
     int gpu_frames_ = 0;
     bool gpu_pending_ = false;
     double gpu_worst_ms_ = 0;
+#ifdef __APPLE__
+    double gpu_recent_ms_ = 0;
+#endif
     std::string gpu_worst_;
     std::mutex gpu_worst_mutex_;
     bool gpu_ao_marked_ = false;       // this frame's ambient occlusion has its two marks

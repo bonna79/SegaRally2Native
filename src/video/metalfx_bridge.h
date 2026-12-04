@@ -47,8 +47,10 @@ public:
     bool ready() const;
     bool temporal() const;
     // Temporal, before encode: this image's sub-pixel shift (pixels, as the
-    // viewport was moved), and whether the images before it are to be forgotten
-    void set_frame(float jitter_x, float jitter_y, bool reset);
+    // viewport was moved), whether the images before it are to be forgotten,
+    // and the part of the input drawn (dynamic resolution: its top left
+    // content_w x content_h; 0: all of it)
+    void set_frame(float jitter_x, float jitter_y, bool reset, uint32_t content_w = 0, uint32_t content_h = 0);
     // Whether this GPU and driver can export an image of this format and usage
     bool can_export(VkFormat format, VkImageUsageFlags usage) const;
     // After the submission that signals the semaphore at wait_value: the Metal work

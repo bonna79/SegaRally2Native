@@ -3016,6 +3016,10 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
 // and a refresh to keep to. SR2_NO_DYNRES: debugging aid, always the full size
 bool R3DRenderer::dynamic_resolution() const {
     static const bool off = getenv("SR2_NO_DYNRES") != nullptr;
+#ifdef __APPLE__
+    // (macOS: MetalFX's temporal upscaler too, which takes a smaller part of its input)
+    if (!off && gpu_budget_ms_ > 0.0f && mfx_temporal_ && mfx_ && mfx_->ready() && motion_pass_) return true;
+#endif
     return !off && gpu_budget_ms_ > 0.0f && dlaa_.dynamic_resolution() && motion_pass_;
 }
 
@@ -3060,6 +3064,9 @@ void R3DRenderer::gpu_time_report(uint32_t out_w, uint32_t out_h) {
     auto ms = [&](uint32_t from, uint32_t to) { return double(t[to] - t[from]) * timestamp_period_ * 1e-6; };
     double total = ms(GPU_START, GPU_COMPOSE);
     update_dynamic_scale(total);
+#ifdef __APPLE__
+    if (total < 1000.0) gpu_recent_ms_ = std::max(total, gpu_recent_ms_ * 0.995);   // (~1/3 gone in 1.3 s at 60 Hz)
+#endif
     if (total > gpu_worst_ms_ && total < 1000.0) {
         char text[320];
         snprintf(text, sizeof(text),
@@ -3216,7 +3223,7 @@ void R3DRenderer::record_metalfx(Frame& f, VkCommandBuffer frame_cmd) {
         vkCmdCopyImage(f.cmd, depth_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mfx_depth_.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         transition(f.cmd, mfx_depth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
-        mfx_->set_frame(f.jitter_x, f.jitter_y, !alpha_history_valid_);
+        mfx_->set_frame(f.jitter_x, f.jitter_y, !alpha_history_valid_, f.out_w, f.out_h);   // (out_w: dynamic resolution)
     }
     uint64_t wait = ++mfx_value_, signal = ++mfx_value_;
     vk_->submit_prelude(mfx_->semaphore(), wait, signal);
