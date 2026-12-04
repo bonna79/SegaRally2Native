@@ -117,7 +117,7 @@ make_app() {
     local app=SegaRally2.app c
     c="$app/Contents"
     rm -rf "$app"
-    mkdir -p "$c/MacOS" "$c/Resources/third_party" "$c/Frameworks/share/vulkan/icd.d"
+    mkdir -p "$c/MacOS" "$c/Resources/third_party" "$c/Resources/vulkan/icd.d" "$c/Frameworks"
     cat > "$c/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -149,9 +149,9 @@ PLIST
     local sdk
     if sdk="$(vulkan_sdk_root)"; then
         cp -L "$sdk/lib/libvulkan.1.dylib" "$c/Frameworks/"
-        "$PY" - "$sdk/share/vulkan/icd.d" "$c/Frameworks" <<'PYICD' || echo "      (the Vulkan drivers could not be copied: the app uses the SDK's)"
+        "$PY" - "$sdk/share/vulkan/icd.d" "$c/Frameworks" "$c/Resources/vulkan/icd.d" <<'PYICD' || echo "      (the Vulkan drivers could not be copied: the app uses the SDK's)"
 import json, os, shutil, sys
-icd_dir, fw = sys.argv[1], sys.argv[2]
+icd_dir, fw, out = sys.argv[1], sys.argv[2], sys.argv[3]
 for name in sorted(os.listdir(icd_dir)):
     if not name.endswith(".json") or not any(k in name.lower() for k in ("kosmickrisp", "moltenvk")):
         continue
@@ -164,8 +164,9 @@ for name in sorted(os.listdir(icd_dir)):
         print(f"      {name}: {src} not found, left out")
         continue
     shutil.copy2(os.path.realpath(src), os.path.join(fw, os.path.basename(src)))
-    manifest["ICD"]["library_path"] = "../../../" + os.path.basename(src)   # Frameworks/share/vulkan/icd.d -> Frameworks
-    with open(os.path.join(fw, "share", "vulkan", "icd.d", name), "w") as fp:
+    # (the manifests in Resources/vulkan/icd.d: codesign refuses anything but code in Frameworks)
+    manifest["ICD"]["library_path"] = "../../../Frameworks/" + os.path.basename(src)
+    with open(os.path.join(out, name), "w") as fp:
         json.dump(manifest, fp, indent=4)
     print(f"      Vulkan driver {name}")
 PYICD
