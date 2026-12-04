@@ -1190,7 +1190,14 @@ int main(int argc, char** argv) {
                 }
                 last_miss = out;
             }
-            if (queue_extra && out - last_miss > 10) {
+            bool shorten = queue_extra && out - last_miss > 10;
+#ifdef __APPLE__
+            // Only with room on the graphics card: near the refresh (MetalFX at
+            // its NATIVE size on an M2 Pro) the shorter queue misses again, so
+            // shortening (a refresh skipped) and missing came back every 10 s
+            if (shorten && renderer.recent_gpu_ms() > 0.75 * display_clock.period * 1000) shorten = false, last_miss = out - 5;
+#endif
+            if (shorten) {
                 queue_extra = 0;
                 out = 0;   // the next wait skips a refresh: not a miss
                 parts_skip = 2;

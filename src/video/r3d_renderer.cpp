@@ -3064,6 +3064,9 @@ void R3DRenderer::gpu_time_report(uint32_t out_w, uint32_t out_h) {
     auto ms = [&](uint32_t from, uint32_t to) { return double(t[to] - t[from]) * timestamp_period_ * 1e-6; };
     double total = ms(GPU_START, GPU_COMPOSE);
     update_dynamic_scale(total);
+#ifdef __APPLE__
+    if (total < 1000.0) gpu_recent_ms_ = std::max(total, gpu_recent_ms_ * 0.995);   // (~1/3 gone in 1.3 s at 60 Hz)
+#endif
     if (total > gpu_worst_ms_ && total < 1000.0) {
         char text[320];
         snprintf(text, sizeof(text),
