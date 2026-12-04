@@ -26,6 +26,18 @@ layout(set = 0, binding = 1) uniform sampler2D replacements[];   // texture pack
 #ifdef PORTABILITY
 // The depth of the solid surfaces, drawn before the opaque pass (R3DRenderer::create_pipelines)
 layout(constant_id = 0) const bool PREPASS = false;
+// To measure the 3D part by part (SR2_3D_SKIP=N, gpu_bench.py): the parts
+// whose bit is set are left out (the picture is then wrong). 1 the textures,
+// 2 the added light (sky colour, fill, spotlight, specular), 4 the cars'
+// shine and reflections, 8 the fog's light and the distance haze, 16 the
+// soft edges of see-through surfaces
+layout(constant_id = 2) const int SKIP = 0;
+#define SKIPPED(bit) ((SKIP & (bit)) != 0)
+// The light in the fog read from mist_image (mist.frag, the world viewport's
+// pipelines) instead of worked out here
+layout(constant_id = 3) const bool MIST_IMAGE = false;
+#else
+#define SKIPPED(bit) false
 #endif
 
 layout(push_constant) uniform Viewport {
@@ -39,9 +51,20 @@ layout(push_constant) uniform Viewport {
 layout(set = 1, binding = 0) uniform sampler2D shadow_map;     // sun shadows (depth seen from the sun)
 layout(set = 1, binding = 1) uniform sampler2D scene_depth;    // the opaque world's depth (soft particles)
 layout(set = 1, binding = 2) uniform sampler2D car_probes;     // the cars' light probes (car_probe.frag)
+#ifdef PORTABILITY
+layout(set = 1, binding = 3) uniform sampler2D mist_image;     // the light in the fog at each pixel (mist.frag)
+#endif
 
 #define ATMOSPHERE_BINDING 2
 #include "atmosphere.glsl"
+// The light in the fog along this pixel's line of sight (mist_light)
+#ifdef PORTABILITY
+vec3 view_mist() {
+    return MIST_IMAGE ? vec3(texelFetch(mist_image, ivec2(gl_FragCoord.xy), 0).r) : mist_light(view_pos);
+}
+#else
+#define view_mist() mist_light(view_pos)
+#endif
 
 layout(location = 0) out vec4 out_color;
 layout(location = 1) out vec4 out_motion;   // DLAA only: pixels from here to the previous image; w how much
@@ -543,7 +566,7 @@ void main() {
         if (c.a < 1.0 / 255.0) discard;
         c.rgb = min(c.rgb, vec3(atm.soft.z > 0.5 ? 8.0 : 1.0));
         float fog = params.y * clamp(vp.params.z + (-view_pos.z) * vp.params.y, 0.0, 1.0);
-        if (fog > 0.0) c.rgb = mix(c.rgb, vp.fog_color.rgb * vp.fog_color.a * mist_light(view_pos), fog);
+        if (fog > 0.0) c.rgb = mix(c.rgb, vp.fog_color.rgb * vp.fog_color.a * view_mist(), fog);
         if (atm.haze.a > 0.0) c.rgb = distance_haze(c.rgb, view_pos, fog);
         out_color = c;
         out_glow = vec4(0.0, 0.0, 0.0, c.a);
@@ -573,7 +596,7 @@ void main() {
 #else
     if ((flags & TEXTURED) != 0u) {
 #endif
-        t = sample_texture(duv_dx, duv_dy);
+        t = SKIPPED(1) ? vec4(0.5, 0.5, 0.5, 1.0) : sample_texture(duv_dx, duv_dy);
         if ((flags & INVERT_RGB) != 0u) t.rgb = 1.0 - t.rgb;
         if ((flags & (TEX_ALPHA | ALPHA_TEST)) == 0u) t.a = 1.0;
         if ((flags & ALPHA_TEST) != 0u && t.a < 32.0 / 255.0) discard;
@@ -669,7 +692,7 @@ void main() {
                     ambient * atm.sunlight.y * vec3(1.0 - 0.06 * w, 1.0, 1.0 + 0.08 * w);
         }
         // Global illumination: the ambient light in the colour of the sky
-        if (atm.gi.y > 0.0 && atm.sunlight.z > 0.0) {
+        if (atm.gi.y > 0.0 && atm.sunlight.z > 0.0 && !SKIPPED(2)) {
             bool clear = (flags & WORLD) != 0u;
             float w = atm.sunlight.z;
             float a = ambient * (clear ? atm.sunlight.y : 1.0);
@@ -720,7 +743,7 @@ void main() {
         // also darkened by the occlusion pass, and the bounce alone left them
         // darker than without ray tracing)
         float fill = atm.gi.y > 0.0 ? atm.mirror.x : atm.gi.x;
-        if (fill > 0.0 && car_body && length(normal) > 0.0) {
+        if (fill > 0.0 && car_body && length(normal) > 0.0 && !SKIPPED(2)) {
             vec3 fn = normalize(normal);
             if (dot(fn, view_pos) > 0.0) fn = -fn;
             float down = 0.5 - 0.5 * dot(fn, normalize(atm.axes[1].xyz));
@@ -730,9 +753,9 @@ void main() {
             light += vec3(1.0, 0.92, 0.80) * world_sun * fill * (0.6 + 0.4 * down) * mix(atm.car_shadow.y, 1.0, probe.x) * probe.y;
         }
         // The spotlight: a flat lobe, as in the original
-        if ((flags & WORLD) != 0u && atm.spot.z > 0.0) light += atm.spot_color.rgb * spotlight().x;
+        if ((flags & WORLD) != 0u && atm.spot.z > 0.0 && !SKIPPED(2)) light += atm.spot_color.rgb * spotlight().x;
         c.rgb *= light;
-        if ((flags & SPECULAR) != 0u) {
+        if ((flags & SPECULAR) != 0u && !SKIPPED(2)) {
             uint shin = (flags >> 10) & 3u;
             float powers[4] = float[](8.0, 16.0, 32.0, 64.0);
             float scales[4] = float[](1.6, 1.6, 2.4, 3.2);
@@ -751,7 +774,7 @@ void main() {
     // The sky and the ground are mirrored with the Fresnel rise at grazing
     // angles, and the sun as a glint
     bool shine_layer = (flags & (LUMINOUS | TEX_ALPHA)) == (LUMINOUS | TEX_ALPHA);
-    if ((flags & (CAR | ACTOR)) != 0u && (flags & SPECULAR) != 0u && !shine_layer && length(normal) > 0.0) {
+    if ((flags & (CAR | ACTOR)) != 0u && (flags & SPECULAR) != 0u && !shine_layer && length(normal) > 0.0 && !SKIPPED(4)) {
         // The cars' normals rebuilt smooth over the bodywork
         // (R3DSceneBuilder::smooth_car_normals): the reflection glides over
         // the panels instead of jumping from facet to facet
@@ -820,10 +843,10 @@ void main() {
 
     float fog = params.y * clamp(vp.params.z + (-view_pos.z) * vp.params.y, 0.0, 1.0);
     vec3 fog_color = vp.fog_color.rgb * vp.fog_color.a;
-    if ((flags & WORLD) != 0u && fog > 0.0) fog_color = fog_color * mist_light(view_pos) + atm.spot_fog.rgb * spotlight().y;
+    if ((flags & WORLD) != 0u && fog > 0.0 && !SKIPPED(8)) fog_color = fog_color * view_mist() + atm.spot_fog.rgb * spotlight().y;
     c.rgb = mix(c.rgb, fog_color, fog);
     // Optional distance haze
-    if ((flags & WORLD) != 0u && atm.haze.a > 0.0)
+    if ((flags & WORLD) != 0u && atm.haze.a > 0.0 && !SKIPPED(8))
         c.rgb = distance_haze(c.rgb, view_pos, fog);
     // Opaque pass: the colour written is always solid, since a filtered alpha
     // would let the 2D background show through. With MSAA, alpha-tested edges
@@ -855,7 +878,7 @@ void main() {
     // nothing. Told by its distance from the eye changing across the screen
     // as that of the surface behind does (a sprite standing in the ground, a
     // cloud, change otherwise)
-    if (vp.quality.x < 0.0 && atm.soft.x > 0.0 && (flags & (WORLD | TEXTURED)) == (WORLD | TEXTURED)) {
+    if (vp.quality.x < 0.0 && atm.soft.x > 0.0 && (flags & (WORLD | TEXTURED)) == (WORLD | TEXTURED) && !SKIPPED(16)) {
         ivec2 at = ivec2(gl_FragCoord.xy), last = textureSize(scene_depth, 0) - 1;
         float d = texelFetch(scene_depth, at, 0).r;
         bool lying = false;

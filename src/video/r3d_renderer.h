@@ -197,6 +197,7 @@ private:
                                                // is still clear, and it is marked (the cars' patch, blob_)
 #ifndef _WIN32
         bool prepass = false;                  // r3d.frag's PREPASS (specialization constant 0)
+        bool mist_image = false;               // r3d.frag's MIST_IMAGE (specialization constant 3)
         bool second = false;                   // a second attachment of the same format, blended alike
         int32_t skip = 0;                      // compose.frag's SKIP (specialization constant 1)
 #endif
@@ -396,6 +397,11 @@ private:
 #ifndef _WIN32
     // The depth of the solid surfaces drawn first (create_pipelines)
     VkPipeline prepass_ = VK_NULL_HANDLE;
+    // The light in the fog worked out once per pixel (mist.frag) and the
+    // world viewport's pipelines that read it (r3d.frag MIST_IMAGE)
+    VkPipeline mist_pass_ = VK_NULL_HANDLE, opaque_mist_ = VK_NULL_HANDLE, translucent_mist_ = VK_NULL_HANDLE;
+    Image mist_;   // R32F, the size of the 3D image
+    int record_mist(const Frame& f);   // the viewport it is for (-1: none)
 #endif
     VkPipeline trans_depth_ = VK_NULL_HANDLE;   // nearest translucent surface, depth only (spec 7.2)
     VkDescriptorSetLayout bloom_set_layout_ = VK_NULL_HANDLE;

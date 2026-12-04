@@ -18,6 +18,9 @@
 #include "alpha_taa.frag.h"
 #include "bloom.frag.h"
 #include "compose.frag.h"
+#ifndef _WIN32
+#include "mist.frag.h"
+#endif
 #include "compose.vert.h"
 #include "r3d.frag.h"
 #include "r3d_rt.frag.h"
@@ -427,6 +430,9 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
     for (uint32_t i = 0; i < 4; i++)
         fxb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT};
     li.bindingCount = 3;   // shadow map, world depth, the cars' light probes
+#ifndef _WIN32
+    li.bindingCount = 4;   // (and the light in the fog at each pixel: mist.frag)
+#endif
     li.pBindings = fxb;
     vkCreateDescriptorSetLayout(dev_, &li, nullptr, &r3d_aux_layout_);
     li.bindingCount = 4;   // bloom, exposure, diffusion, tight bloom
@@ -489,6 +495,9 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
             put(s, 0, nearest_, s == r3d_aux_shadow_set_ ? blank_depth_.view : shadow_map_.view);
             put(s, 1, nearest_, blank_depth_.view);
             put(s, 2, nearest_, s == r3d_aux_probe_set_ ? blank_color_.view : car_probe_.view);
+#ifndef _WIN32
+            put(s, 3, nearest_, blank_color_.view);   // (mist_ once it exists: ensure_targets)
+#endif
         }
         for (VkDescriptorSet s : {compose_fx_set_, compose_fx_inner_set_, compose_fx_measure_set_}) {
             put(s, 0, linear_, blank_color_.view);
@@ -617,13 +626,17 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, d.vs, "main"};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, d.fs, "main"};
 #ifndef _WIN32
-    const VkBool32 prepass = VK_TRUE;
-    VkSpecializationMapEntry prepass_entry{0, 0, sizeof(VkBool32)};
-    VkSpecializationInfo prepass_spec{1, &prepass_entry, sizeof(VkBool32), &prepass};
-    if (d.prepass) stages[1].pSpecializationInfo = &prepass_spec;
-    VkSpecializationMapEntry skip_entry{1, 0, sizeof(int32_t)};
-    VkSpecializationInfo skip_spec{1, &skip_entry, sizeof(int32_t), &d.skip};
-    if (d.skip) stages[1].pSpecializationInfo = &skip_spec;
+    // The specialization constants, all given to every shader (a shader
+    // without one leaves it out): 0 r3d.frag's PREPASS, 1 compose.frag's SKIP,
+    // 2 r3d.frag's SKIP (SR2_3D_SKIP=N, to measure the 3D part by part: the
+    // picture is then wrong)
+    static const int32_t skip3d = getenv("SR2_3D_SKIP") ? atoi(getenv("SR2_3D_SKIP")) : 0;
+    struct { VkBool32 prepass; int32_t skip, skip3d; VkBool32 mist; } spec_data{d.prepass ? VK_TRUE : VK_FALSE, d.skip, skip3d,
+                                                                             d.mist_image ? VK_TRUE : VK_FALSE};
+    const VkSpecializationMapEntry spec_entries[4] = {{0, 0, sizeof(VkBool32)}, {1, 4, sizeof(int32_t)}, {2, 8, sizeof(int32_t)},
+                                                      {3, 12, sizeof(VkBool32)}};   // (3: r3d.frag's MIST_IMAGE)
+    VkSpecializationInfo spec{4, spec_entries, sizeof(spec_data), &spec_data};
+    if (d.prepass || d.skip || skip3d || d.mist_image) stages[1].pSpecializationInfo = &spec;
 #endif
 
     VkVertexInputBindingDescription binding{0, sizeof(R3DVertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -797,6 +810,17 @@ bool R3DRenderer::create_pipelines() {
     trans_depth.depth_only = true;
     trans_depth_ = make_pipeline(trans_depth);
 #ifndef _WIN32
+    {   // The world viewport's, with the light in the fog read from mist_ (record_mist)
+        PipelineDesc om = world, tm = translucent;
+        om.mist_image = tm.mist_image = true;
+        opaque_mist_ = make_pipeline(om);
+        translucent_mist_ = make_pipeline(tm);
+        VkShaderModule mist_fs = vk_->shader_module(spv_mist_frag, sizeof(spv_mist_frag));
+        mist_pass_ = make_pipeline({.vs = c_vs, .fs = mist_fs, .layout = r3d_layout_, .color = VK_FORMAT_R32_SFLOAT});
+        vkDestroyShaderModule(dev_, mist_fs, nullptr);
+    }
+#endif
+#ifndef _WIN32
     // Apple GPUs (tile-based) shade every surface drawn over another one,
     // in full, when the shader may discard (r3d.frag may): the hidden ones
     // too. The solid surfaces' depth first, then the opaque pass as it is
@@ -833,6 +857,7 @@ bool R3DRenderer::create_pipelines() {
     // (SR2_COMPOSE_SKIP=N: parts of the final composition left out, to measure them: compose.frag)
     PipelineDesc final_compose = compose;
     final_compose.skip = getenv("SR2_COMPOSE_SKIP") ? atoi(getenv("SR2_COMPOSE_SKIP")) : 0;
+    if (getenv("SR2_3D_SKIP")) printf("[video] 3D without parts %s (a measurement: the picture is wrong)\n", getenv("SR2_3D_SKIP"));
     if (final_compose.skip == 64) printf("[video] composition as before its speed-ups (a measurement)\n");
     else if (final_compose.skip) printf("[video] composition without parts %d (a measurement: the picture is wrong)\n", final_compose.skip);
     compose_ = make_pipeline(final_compose);
@@ -895,6 +920,9 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     destroy_image(alpha_history_);
     for (Image* img : {&glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &diff_a_, &diff_b_})
         destroy_image(*img);
+#ifndef _WIN32
+    destroy_image(mist_);
+#endif
 #ifdef __APPLE__
     if (mfx_) create_shared_image(color_, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     else
@@ -938,6 +966,21 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     // bounced light of the global illumination)
     create_image(ao_, (w + 1) / 2, (h + 1) / 2, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                  VK_IMAGE_ASPECT_COLOR_BIT);
+#ifndef _WIN32
+    // The light in the fog at each pixel (record_mist), for the 3D pass's sets
+    create_image(mist_, w, h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                 VK_IMAGE_ASPECT_COLOR_BIT);
+    for (VkDescriptorSet set : {r3d_aux_set_, r3d_aux_opaque_set_}) {
+        VkDescriptorImageInfo mi{nearest_, mist_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet mw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        mw.dstSet = set;
+        mw.dstBinding = 3;
+        mw.descriptorCount = 1;
+        mw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        mw.pImageInfo = &mi;
+        vkUpdateDescriptorSets(dev_, 1, &mw, 0, nullptr);
+    }
+#endif
     {
         VkDescriptorImageInfo src[2] = {
             {nearest_, depth_resolved_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -1947,6 +1990,64 @@ void R3DRenderer::record_car_probes(const Frame& f) {
     transition(cmd, car_probe_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
+#ifndef _WIN32
+// The light in the game's fog (mist_light) at each pixel of the world viewport,
+// into mist_, before the 3D pass: it depends on the pixel's direction alone,
+// and the world viewport's pipelines (opaque_mist_, translucent_mist_) read it
+// from there instead of carrying its noise, which slowed the whole 3D shader.
+// The viewport it is for, as drawn (record_world), or -1 (none: a menu, or
+// SR2_MIST_BEFORE=1, worked out in the 3D pass as before, to compare)
+int R3DRenderer::record_mist(const Frame& f) {
+    static const bool before = getenv("SR2_MIST_BEFORE") != nullptr;
+    if (before || !mist_pass_ || !opaque_mist_ || !translucent_mist_ || !scene_ || !mist_.image) return -1;
+    const auto& vps = scene_->viewports;
+    int at = -1;
+    for (size_t k = 0; k < vps.size(); k++)
+        if (vps[k].world && vps[k].x <= 0.5f && vps[k].w >= SCREEN_W - 0.5f) {   // (full width: widened)
+            at = int(k);
+            break;
+        }
+    if (at < 0) return -1;
+    const R3DViewport& v = vps[size_t(at)];
+    const ScreenLayout& lay = f.lay;
+    float sx = float(f.out_w) / lay.view_w, sy = float(f.out_h) / SCREEN_H;
+    float widen = lay.view_w / SCREEN_W;
+    ViewportPush pc{};
+    scene_->proj_at(size_t(at), interp_, pc.proj);   // (as record_world draws it)
+    pc.proj[0] /= widen;
+    pc.proj[8] /= widen;
+    pc.params[0] = f.jitter_x;   // its rectangle as drawn: x 0 (full width), y, width, height
+    pc.params[1] = v.y * sy + f.jitter_y;
+    pc.params[2] = lay.view_w * sx;
+    pc.params[3] = v.h * sy;
+    VkCommandBuffer cmd = f.cmd;
+    mist_.layout = VK_IMAGE_LAYOUT_UNDEFINED;   // fully rewritten
+    transition(cmd, mist_, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo at_info{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    at_info.imageView = mist_.view;
+    at_info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    at_info.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    at_info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {f.out_w, f.out_h}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &at_info;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mist_pass_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r3d_layout_, 0, 1, &r3d_set_, 0, nullptr);
+    VkViewport fv{0, 0, float(f.out_w), float(f.out_h), 0, 1};
+    vkCmdSetViewport(cmd, 0, 1, &fv);
+    VkRect2D fr{{0, 0}, {f.out_w, f.out_h}};
+    vkCmdSetScissor(cmd, 0, 1, &fr);
+    vkCmdPushConstants(cmd, r3d_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    transition(cmd, mist_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return at;
+}
+#endif
+
 void R3DRenderer::record_world(const Frame& f) {
     VkCommandBuffer cmd = f.cmd;
     const ScreenLayout& lay = f.lay;
@@ -2014,6 +2115,10 @@ void R3DRenderer::record_world(const Frame& f) {
     ri.pColorAttachments = cas;
     ri.pDepthAttachment = &da;
     ri.pStencilAttachment = &da;   // the same image (the cars' patch: blob_)
+#ifndef _WIN32
+    // The light in the fog of the world viewport, once per pixel, before the pass
+    const int mist_vp = record_mist(f);
+#endif
     vkCmdBeginRendering(cmd, &ri);
 
     if (vcount) {
@@ -2081,6 +2186,15 @@ void R3DRenderer::record_world(const Frame& f) {
                     const R3DViewport& v = vps[k];
                     uint32_t count = pass == 0 ? v.opaque_count : v.trans_count;
                     if (!count) continue;
+#ifndef _WIN32
+                    // The world viewport's pipelines read the light in the fog from
+                    // mist_ (record_mist); the others work it out themselves
+                    if (mist_vp >= 0 && !(subs == 2 && sub == 0)) {
+                        bool here = int(k) == mist_vp;
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                          pass == 1 ? (here ? translucent_mist_ : translucent_) : (here ? opaque_mist_ : opaque_));
+                    }
+#endif
                     // Full-screen viewports are widened (wider horizontal field of
                     // view, same vertical one); smaller ones keep their 4:3 place
                     bool full = v.x <= 0.5f && v.w >= SCREEN_W - 0.5f;
@@ -2952,6 +3066,12 @@ void R3DRenderer::shutdown() {
     if (ao_apply_both_) vkDestroyPipeline(dev_, ao_apply_both_, nullptr);
     ao_apply_both_ = VK_NULL_HANDLE;
 #endif
+#ifndef _WIN32
+    for (VkPipeline* p : {&mist_pass_, &opaque_mist_, &translucent_mist_}) {
+        if (*p) vkDestroyPipeline(dev_, *p, nullptr);
+        *p = VK_NULL_HANDLE;
+    }
+#endif
     dlaa_.shutdown();
 #ifdef __APPLE__
     if (mfx_) {
@@ -2966,6 +3086,9 @@ void R3DRenderer::shutdown() {
     for (Image* img : {&texture_ram_, &back_, &front_, &text_cells_, &sky_coords_, &color_, &color_ms_, &depth_, &motion_, &dlaa_out_, &alpha_out_, &alpha_history_,
                         &glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &shadow_map_, &exposure_, &diff_a_, &diff_b_, &blank_color_, &blank_depth_, &car_probe_})
         destroy_image(*img);
+#ifndef _WIN32
+    destroy_image(mist_);
+#endif
     for (Image& img : replacements_) destroy_image(img);
     for (auto& [slot, img] : overlay_images_) destroy_image(img);
     for (Buffer* b : {&texture_staging_, &layer_staging_, &vertices_, &atmosphere_uniform_}) destroy_buffer(*b);
