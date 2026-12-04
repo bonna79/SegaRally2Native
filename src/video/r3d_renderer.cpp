@@ -223,9 +223,11 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
         fxaa_ = true;
     }
 #ifdef __APPLE__
-    // MetalFX: SR2_METALFX=1 draws the 3D at 75% of the size shown each way,
-    // SR2_METALFX=N at N%
-    if (const char* e = getenv("SR2_METALFX"); e && !dlaa_.ready()) {
+    // MetalFX: on by default, the 3D drawn at 75% of the size shown each way;
+    // SR2_METALFX=N at N%, SR2_METALFX=0 off
+    const char* e = getenv("SR2_METALFX");
+    if (!e) e = "1";
+    if (strcmp(e, "0") != 0 && !dlaa_.ready()) {
         mfx_ = new metalfx::Spatial;
         const VkImageUsageFlags use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         if (!vk.metal_interop()) printf("[metalfx] off: the Vulkan device cannot share images with Metal\n");
