@@ -40,7 +40,11 @@ VARIANTS = [
     ("aniso 8", ["--aniso", "8"]),
     ("ao on", ["--ao", "1"]),
     ("pixel 2d", ["--pixel2d"]),
+    ("msaa 4x", ["--aa", "msaa", "--msaa", "4"]),
 ]
+# --replay leaves save/settings.ini out (the code's defaults, MSAA 4x): as the
+# game starts on a Mac (no NVIDIA card, nothing saved), FXAA
+BASE = ["--aa", "fxaa"]
 PASSES = ["total", "shadows", "3D", "AO", "bloom", "diffusion", "exposure", "compose"]
 GPU_LINE = re.compile(r"^\[gpu\] ms/image (\d+)x(\d+): total ([\d.]+) \|(.*)$")
 
@@ -56,7 +60,7 @@ def measure(exe, snap, args, reports, timeout):
     """Average ms per image of each pass over `reports` [gpu] lines (one every
     300 images), the first one left out (start-up). Also the game's last lines."""
     env = dict(os.environ, SR2_GPUTIME="1")
-    p = subprocess.Popen([exe, "--replay", snap] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    p = subprocess.Popen([exe, "--replay", snap] + BASE + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          env=env, text=True, bufsize=1)
     lines = queue.Queue()
     threading.Thread(target=lambda: [lines.put(l) for l in p.stdout] + [lines.put(None)], daemon=True).start()
