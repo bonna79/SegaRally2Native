@@ -20,7 +20,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # The macOS / Linux port's version (SegaRally2.app's version, the end of the build)
-PORT_VERSION="1.3.1"
+PORT_VERSION="1.4"
 
 CHECK_ONLY=0
 ZIP=""
@@ -137,6 +137,7 @@ make_app() {
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
+    <key>GCSupportsGameMode</key><true/>
 </dict>
 </plist>
 PLIST

@@ -456,7 +456,14 @@ std::vector<std::pair<int, int>> VkPresenter::display_modes() const {
 
 bool VkPresenter::init(const char* title, int width, int height, bool with_ngx) {
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");   // (as gamepad.cpp: Ctrl+C stays the terminal's)
-    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");   // full screen at once, not a Space of its own
+    // macOS: full screen in a Space of its own, as macOS's own full screen, so
+    // that macOS turns Game Mode on (the game first on the CPU and GPU, the
+    // Bluetooth pads read twice as often); SR2_MAC_SPACES=0: at once instead,
+    // without the slide (and without Game Mode)
+    {
+        const char* e = getenv("SR2_MAC_SPACES");
+        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, e && strcmp(e, "0") == 0 ? "0" : "1");
+    }
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         fprintf(stderr, "[video] SDL video: %s\n", SDL_GetError());
         return false;
