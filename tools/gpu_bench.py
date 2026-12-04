@@ -60,6 +60,7 @@ VARIANTS = [
     ("3d -fog light", ["SR2_3D_SKIP=8"]),
     ("3d -soft", ["SR2_3D_SKIP=16"]),
     ("3d -all", ["SR2_3D_SKIP=31"]),
+    ("mist before", ["SR2_MIST_BEFORE=1"]),   # (the same picture: the light in the fog worked out in the 3D pass)
     ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
     ("metalfx 75", ["SR2_METALFX=75"]),
 ]

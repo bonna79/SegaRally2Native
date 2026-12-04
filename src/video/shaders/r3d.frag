@@ -33,6 +33,9 @@ layout(constant_id = 0) const bool PREPASS = false;
 // soft edges of see-through surfaces
 layout(constant_id = 2) const int SKIP = 0;
 #define SKIPPED(bit) ((SKIP & (bit)) != 0)
+// The light in the fog read from mist_image (mist.frag, the world viewport's
+// pipelines) instead of worked out here
+layout(constant_id = 3) const bool MIST_IMAGE = false;
 #else
 #define SKIPPED(bit) false
 #endif
@@ -48,9 +51,20 @@ layout(push_constant) uniform Viewport {
 layout(set = 1, binding = 0) uniform sampler2D shadow_map;     // sun shadows (depth seen from the sun)
 layout(set = 1, binding = 1) uniform sampler2D scene_depth;    // the opaque world's depth (soft particles)
 layout(set = 1, binding = 2) uniform sampler2D car_probes;     // the cars' light probes (car_probe.frag)
+#ifdef PORTABILITY
+layout(set = 1, binding = 3) uniform sampler2D mist_image;     // the light in the fog at each pixel (mist.frag)
+#endif
 
 #define ATMOSPHERE_BINDING 2
 #include "atmosphere.glsl"
+// The light in the fog along this pixel's line of sight (mist_light)
+#ifdef PORTABILITY
+vec3 view_mist() {
+    return MIST_IMAGE ? vec3(texelFetch(mist_image, ivec2(gl_FragCoord.xy), 0).r) : mist_light(view_pos);
+}
+#else
+#define view_mist() mist_light(view_pos)
+#endif
 
 layout(location = 0) out vec4 out_color;
 layout(location = 1) out vec4 out_motion;   // DLAA only: pixels from here to the previous image; w how much
@@ -552,7 +566,7 @@ void main() {
         if (c.a < 1.0 / 255.0) discard;
         c.rgb = min(c.rgb, vec3(atm.soft.z > 0.5 ? 8.0 : 1.0));
         float fog = params.y * clamp(vp.params.z + (-view_pos.z) * vp.params.y, 0.0, 1.0);
-        if (fog > 0.0) c.rgb = mix(c.rgb, vp.fog_color.rgb * vp.fog_color.a * mist_light(view_pos), fog);
+        if (fog > 0.0) c.rgb = mix(c.rgb, vp.fog_color.rgb * vp.fog_color.a * view_mist(), fog);
         if (atm.haze.a > 0.0) c.rgb = distance_haze(c.rgb, view_pos, fog);
         out_color = c;
         out_glow = vec4(0.0, 0.0, 0.0, c.a);
@@ -829,7 +843,7 @@ void main() {
 
     float fog = params.y * clamp(vp.params.z + (-view_pos.z) * vp.params.y, 0.0, 1.0);
     vec3 fog_color = vp.fog_color.rgb * vp.fog_color.a;
-    if ((flags & WORLD) != 0u && fog > 0.0 && !SKIPPED(8)) fog_color = fog_color * mist_light(view_pos) + atm.spot_fog.rgb * spotlight().y;
+    if ((flags & WORLD) != 0u && fog > 0.0 && !SKIPPED(8)) fog_color = fog_color * view_mist() + atm.spot_fog.rgb * spotlight().y;
     c.rgb = mix(c.rgb, fog_color, fog);
     // Optional distance haze
     if ((flags & WORLD) != 0u && atm.haze.a > 0.0 && !SKIPPED(8))
