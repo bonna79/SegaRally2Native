@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(SegaRally2Native C CXX)
+if(APPLE)
+    enable_language(OBJCXX)   # (metalfx_bridge.mm; at the top: CMake needs the language before any target)
+endif()
 
 # Ninja learns each file's headers from cl's /showIncludes lines. With a
 # Visual Studio in another language they are translated ("Nota: inclusión
@@ -262,6 +265,12 @@ else()
     target_compile_definitions(sr2_video PUBLIC VK_NO_PROTOTYPES)
     target_include_directories(sr2_video PUBLIC ${SR2_COMPAT_DIR} PRIVATE ${SR2_STB_DIR})
     target_link_libraries(sr2_video PUBLIC SDL3::SDL3-static)
+    if(APPLE)
+        # MetalFX's spatial upscaler for the 3D image (SR2_METALFX): Objective-C++, with ARC
+        target_sources(sr2_video PRIVATE src/video/metalfx_bridge.mm)
+        set_source_files_properties(src/video/metalfx_bridge.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(sr2_video PUBLIC "-framework Foundation" "-framework Metal" "-framework MetalFX")
+    endif()
 endif()
 if(MSVC)
     target_compile_options(sr2_video PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/bigobj /W4 /wd4146 /fp:strict /utf-8>)

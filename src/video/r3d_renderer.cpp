@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#ifdef __APPLE__
+#include "metalfx_bridge.h"
+#endif
 
 #include "ao.frag.h"
 #include "ao_rt.frag.h"
@@ -219,6 +222,28 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
         msaa = 1;
         fxaa_ = true;
     }
+#ifdef __APPLE__
+    // MetalFX: SR2_METALFX=1 draws the 3D at 75% of the size shown each way,
+    // SR2_METALFX=N at N%
+    if (const char* e = getenv("SR2_METALFX"); e && !dlaa_.ready()) {
+        mfx_ = new metalfx::Spatial;
+        const VkImageUsageFlags use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (!vk.metal_interop()) printf("[metalfx] off: the Vulkan device cannot share images with Metal\n");
+        else if (!mfx_->init(vk.instance(), vk.gpu(), dev_)) printf("[metalfx] off: %s\n", mfx_->problem().c_str());
+        else if (!mfx_->can_export(VK_FORMAT_R16G16B16A16_SFLOAT, use))
+            printf("[metalfx] off: the driver cannot export the 3D image to Metal\n");
+        else {
+            float pct = float(atof(e));
+            pct = pct <= 1.0f ? 75.0f : std::clamp(pct, 34.0f, 100.0f);
+            upscale_ = 100.0f / pct;
+            printf("[metalfx] the 3D drawn at %.0f%% of the size shown, then MetalFX's spatial upscaler\n", pct);
+        }
+        if (upscale_ == 1.0f) {
+            delete mfx_;
+            mfx_ = nullptr;
+        }
+    }
+#endif
     // Highest supported MSAA level not above the requested one
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(vk.gpu(), &props);
@@ -823,9 +848,16 @@ bool R3DRenderer::create_pipelines() {
 
 // w, h: the 3D image as drawn; up_w, up_h: as DLSS hands it on (the same but with DLSS upscaling)
 void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t up_h) {
-    if (color_.image && color_.w == w && color_.h == h && (!dlaa_out_.image || (dlaa_out_.w == up_w && dlaa_out_.h == up_h)))
+    if (color_.image && color_.w == w && color_.h == h && (!dlaa_out_.image || (dlaa_out_.w == up_w && dlaa_out_.h == up_h))
+#ifdef __APPLE__
+        && (!mfx_ || (mfx_out_.w == up_w && mfx_out_.h == up_h))
+#endif
+        )
         return;
     vkDeviceWaitIdle(dev_);
+#ifdef __APPLE__
+    destroy_image(mfx_out_);
+#endif
     destroy_image(color_);
     destroy_image(color_ms_);
     destroy_image(depth_);
@@ -835,6 +867,10 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     destroy_image(alpha_history_);
     for (Image* img : {&glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &diff_a_, &diff_b_})
         destroy_image(*img);
+#ifdef __APPLE__
+    if (mfx_) create_shared_image(color_, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    else
+#endif
     create_image(color_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     VkImageViewCreateInfo avi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -974,6 +1010,24 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     composed_view_ = VK_NULL_HANDLE;
     if (dlaa_.ready()) bind_scene_image(dlaa_out_.view, alpha_out_.view);
     else bind_scene_image(color_.view, color_.alpha_view);
+#ifdef __APPLE__
+    // MetalFX: the composition takes the upscaled colour, and the alpha (where
+    // the 2D shows through) from the 3D image itself
+    if (mfx_) {
+        if (color_.memory && create_shared_image(mfx_out_, up_w, up_h, VK_IMAGE_USAGE_SAMPLED_BIT) &&
+            mfx_->set_images(color_.memory, w, h, mfx_out_.memory, up_w, up_h, hdr_)) {
+            bind_scene_image(mfx_out_.view, color_.alpha_view);
+        } else {   // the plain image from the next frame on, at the full size
+            printf("[metalfx] off: %s\n", mfx_->problem().c_str());
+            vkDeviceWaitIdle(dev_);
+            mfx_->shutdown();
+            delete mfx_;
+            mfx_ = nullptr;
+            destroy_image(mfx_out_);
+            upscale_ = 1.0f;
+        }
+    }
+#endif
     VkDescriptorImageInfo infos[3] = {
         {linear_, color_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {nearest_, front_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -2561,6 +2615,14 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     f.up_h = std::max(1u, uint32_t(SCREEN_H * f.lay.scale * scale3d));
     f.full_w = upscale_ > 1.0f ? std::max(1u, uint32_t(float(f.up_w) / upscale_ + 0.5f)) : f.up_w;
     f.full_h = upscale_ > 1.0f ? std::max(1u, uint32_t(float(f.up_h) / upscale_ + 0.5f)) : f.up_h;
+#ifdef __APPLE__
+    // MetalFX: drawn at its share of the size above (never more than the steady
+    // 60 Hz budget, so always faster than without it), shown at the window's size
+    if (mfx_) {
+        f.up_w = std::max(1u, uint32_t(f.lay.view_w * f.lay.scale * f.lay.px_aspect * supersample_));
+        f.up_h = std::max(1u, uint32_t(SCREEN_H * f.lay.scale * supersample_));
+    }
+#endif
     {   // (once per size: the 3D's own resolution, RENDER SCALE / --scale)
         static uint32_t logged_w = 0, logged_h = 0;
         if (f.full_w != logged_w || f.full_h != logged_h) {
@@ -2569,6 +2631,14 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
         }
     }
     ensure_targets(f.full_w, f.full_h, f.up_w, f.up_h);
+#ifdef __APPLE__
+    // MetalFX: everything up to the finished 3D image goes into a command buffer
+    // of its own, submitted before the upscale (record_metalfx); the rest, and
+    // what the caller records after this, into the frame's own
+    const VkCommandBuffer frame_cmd = cmd;
+    if (mfx_ && mfx_->ready())
+        if (VkCommandBuffer pre = vk_->begin_prelude()) f.cmd = cmd = pre;
+#endif
     // Dynamic resolution: this image drawn in the top left part of the
     // targets. (The height from the width's share: the same shape, for the
     // passes that take one share for both)
@@ -2654,6 +2724,12 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
         gpu_time_mark(cmd, GPU_AO_TO);
     }
     if (gpu_times_) gpu_time_mark(cmd, GPU_WORLD);
+#ifdef __APPLE__
+    if (cmd != frame_cmd) {
+        record_metalfx(f, frame_cmd);
+        cmd = f.cmd;   // the frame's second part
+    }
+#endif
     record_dlaa(f);
     if (gpu_times_) gpu_time_mark(cmd, GPU_DLAA);
     ComposePush pc = compose_push(f);
@@ -2779,6 +2855,14 @@ void R3DRenderer::shutdown() {
     for (auto p : {opaque_, translucent_, blob_, trans_depth_, shadow_, compose_measure_, compose_, bloom_, compose_glow_, ao_pass_, ao_apply_, ao_apply_glow_, alpha_taa_, car_probe_pass_})
         if (p) vkDestroyPipeline(dev_, p, nullptr);
     dlaa_.shutdown();
+#ifdef __APPLE__
+    if (mfx_) {
+        mfx_->shutdown();
+        delete mfx_;
+        mfx_ = nullptr;
+    }
+    destroy_image(mfx_out_);
+#endif
     rt_.shutdown();
     if (gpu_times_) vkDestroyQueryPool(dev_, gpu_times_, nullptr);
     for (Image* img : {&texture_ram_, &back_, &front_, &text_cells_, &sky_coords_, &color_, &color_ms_, &depth_, &motion_, &dlaa_out_, &alpha_out_, &alpha_history_,
@@ -2788,3 +2872,70 @@ void R3DRenderer::shutdown() {
     for (auto& [slot, img] : overlay_images_) destroy_image(img);
     for (Buffer* b : {&texture_staging_, &layer_staging_, &vertices_, &atmosphere_uniform_}) destroy_buffer(*b);
 }
+
+#ifdef __APPLE__
+// An image alone in memory that Metal can see (exported as a Metal heap: metalfx_bridge.h)
+bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+    VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+    ei.handleTypes = metalfx::HANDLE_TYPE_MTLHEAP;
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.pNext = &ei;
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    ii.extent = {w, h, 1};
+    ii.mipLevels = ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = usage;
+    if (vkCreateImage(dev_, &ii, nullptr, &img.image) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(dev_, img.image, &req);
+    VkMemoryDedicatedAllocateInfo di{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    di.image = img.image;
+    VkExportMemoryAllocateInfo xi{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+    xi.pNext = &di;
+    xi.handleTypes = metalfx::HANDLE_TYPE_MTLHEAP;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.pNext = &xi;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = vk_->find_memory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(dev_, &ai, nullptr, &img.memory) != VK_SUCCESS) {
+        vkDestroyImage(dev_, img.image, nullptr);
+        img = Image{};
+        return false;
+    }
+    vkBindImageMemory(dev_, img.image, img.memory, 0);
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = ii.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCreateImageView(dev_, &vi, nullptr, &img.view);
+    img.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    img.w = w;
+    img.h = h;
+    return true;
+}
+
+// The 3D image is finished (color_, readable): the frame's first part is
+// submitted, MetalFX upscales it into mfx_out_, and the rest of the frame is
+// recorded into the frame's own command buffer (frame_cmd), which waits for it
+void R3DRenderer::record_metalfx(Frame& f, VkCommandBuffer frame_cmd) {
+    if (mfx_out_.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        transition(f.cmd, mfx_out_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    transition(f.cmd, color_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    uint64_t wait = ++mfx_value_, signal = ++mfx_value_;
+    vk_->submit_prelude(mfx_->semaphore(), wait, signal);
+    f.cmd = frame_cmd;
+    mfx_->encode(wait, signal);
+    // SR2_GPUTIME: MetalFX's own GPU time, every 300 images (as the [gpu] line)
+    static const bool report = getenv("SR2_GPUTIME") || getenv("LW_GPUTIME");
+    if (report && ++mfx_frames_ >= 300) {
+        mfx_frames_ = 0;
+        int images = 0;
+        double ms = mfx_->take_gpu_ms(images);
+        printf("[metalfx] upscale %.2f ms on the GPU (%d images, %ux%u -> %ux%u)\n", ms, images, f.full_w, f.full_h,
+               f.up_w, f.up_h);
+    }
+}
+#endif
