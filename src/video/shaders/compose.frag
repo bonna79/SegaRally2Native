@@ -49,6 +49,18 @@ layout(push_constant) uniform Compose {
                       // w: where the race HUD's bands split (R3DRenderer::compose_push)
 } pc;
 
+#ifdef PORTABILITY
+// To measure the composition part by part (SR2_COMPOSE_SKIP=N, gpu_bench.py):
+// the parts whose bit is set are left out of the final composition (the picture
+// is then wrong). 1 FXAA and sharpening, 2 back layers, 4 front layer and text,
+// 8 the foreground's replacement pictures, 16 bloom and diffusion, 32 scroll fog;
+// 64: the composition as before its speed-ups (the same picture, to compare)
+layout(constant_id = 1) const int SKIP = 0;
+#define SKIPPED(bit) ((SKIP & (bit)) != 0)
+#else
+#define SKIPPED(bit) false
+#endif
+
 const ivec2 SIZE_2D = ivec2(496, 384);
 const int BACK_MARGIN = 440;   // tilegen.h: the back layers extend beyond both sides
 const ivec2 SIZE_BACK = ivec2(496 + 2 * BACK_MARGIN, 384);
@@ -423,7 +435,7 @@ void main() {
         // FXAA: the 3D image (and its alpha, premultiplied alike) sampled across the edges
 #ifdef PORTABILITY
         vec3 cM, cN, cS, cW, cE;
-        bool read5 = pc.sharpen.y > 0.5;   // (FXAA read the five)
+        bool read5 = pc.sharpen.y > 0.5 && !SKIPPED(1);   // (FXAA read the five)
         vec2 pf = read5 ? fxaa(p, cM, cN, cS, cW, cE) : p;
 #else
         vec2 pf = pc.sharpen.y > 0.5 ? fxaa(p) : p;
@@ -435,7 +447,7 @@ void main() {
         // Sharpening (SHARPEN), contrast adaptive like AMD's CAS: detail comes
         // back after the anti-aliasing and the diffusion, flat areas and
         // strong edges are left alone (no halos); not on the edges FXAA smoothed
-        if (pc.sharpen.x > 0.0 && s.a > 0.0 && pf == p) {
+        if (pc.sharpen.x > 0.0 && s.a > 0.0 && pf == p && !SKIPPED(1)) {
             vec2 t = 1.0 / vec2(textureSize(scene3d, 0));
 #ifdef PORTABILITY
             vec3 a = cN, b = cW, d = cE, e = cS;
@@ -474,7 +486,7 @@ void main() {
 #ifdef PORTABILITY
         // Behind a fully opaque 3D pixel the back layers never show
         // (c = back * (1 - s.a) + s.rgb, and the glow mode alike)
-        bool back_hidden = s.a == 1.0;
+        bool back_hidden = s.a == 1.0 || SKIPPED(2);
 #else
         const bool back_hidden = false;
 #endif
@@ -508,6 +520,27 @@ void main() {
             float to_left = row < 200.0 ? float(split & 0xFFu) * 2.0 : bottom ? float(split >> 16 & 0xFFu) * 2.0 : 0.0;
             float to_right = row < 128.0 ? float(split >> 8 & 0xFFu) * 2.0 : bottom ? to_left : 0.0;
             if (to_right <= 0.0) to_right = 496.0;
+#ifdef PORTABILITY
+            // (where the front layer is read decided first, then one call: four
+            // inlined copies of front_layer and its xBR made a far longer shader)
+            vec2 fq = q;
+            bool none = SKIPPED(4);
+            if (none || (to_left <= 0.0 && to_right >= 496.0)) {
+            } else if (xl >= 0.0 && xl < to_left) {
+                fq = vec2(max(xl, 0.5) / 496.0, q.y);
+                pic_pos = vec2(xl, row);
+            } else if (xr >= to_right && xr < 496.0) {
+                fq = vec2(min(xr, 495.5) / 496.0, q.y);
+                pic_pos = vec2(xr, row);
+            } else if (!(x >= to_left && x < to_right)) {
+                none = true;
+                pic_pos = vec2(-1.0);
+            }
+            front = none ? vec4(0.0) : front_layer(fq);
+            if (SKIPPED(64)) {   // (as before, to compare: gpu_bench "compose before")
+#else
+            {
+#endif
             if (to_left <= 0.0 && to_right >= 496.0) {
                 front = front_layer(q);
             } else if (xl >= 0.0 && xl < to_left) {
@@ -522,12 +555,29 @@ void main() {
                 front = vec4(0.0);
                 pic_pos = vec2(-1.0);
             }
+            }
         } else {
-            front = front_layer(q);
+            front = SKIPPED(4) ? vec4(0.0) : front_layer(q);
         }
         // The original's scroll fog veils the 2D layers behind the 3D image
         vec2 ndc_view = p * 2.0 - 1.0;
         vec3 dir_view = vec3((ndc_view.x + atm.view.z) / atm.view.x, (ndc_view.y + atm.view.w) / atm.view.y, -1.0);
+#ifdef PORTABILITY
+        // (none of it behind a fully opaque 3D pixel, where the back layers
+        // never show, and the fog's light only where there is fog)
+        if (SKIPPED(64)) {   // (as before, to compare)
+            back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
+                                                                                   : vec3(1.0));
+            if (pc.hud.y > 0.5 && atm.view.x != 0.0 && back.a > 0.0)
+                back.rgb = tone_curve(back.rgb / back.a * exposure()) * back.a;
+        } else if (!back_hidden) {
+            if (!SKIPPED(32) && scroll_fog_amount(p) > 0.0)
+                back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
+                                                                                       : vec3(1.0));
+            if (pc.hud.y > 0.5 && atm.view.x != 0.0 && back.a > 0.0)
+                back.rgb = tone_curve(back.rgb / back.a * exposure()) * back.a;
+        }
+#else
         back.rgb = scroll_fog(back.rgb, p, atm.view.x != 0.0 && atm.view.y != 0.0 ? mist_light(dir_view)
                                                                                : vec3(1.0));
         // The sky behind a game world gets the same exposure as the 3D image
@@ -535,6 +585,7 @@ void main() {
         // fogged sky) would stand out as a slightly darker silhouette
         if (pc.hud.y > 0.5 && atm.view.x != 0.0 && back.a > 0.0)
             back.rgb = tone_curve(back.rgb / back.a * exposure()) * back.a;
+#endif
         // Glow mode (r3d_renderer.cpp, bloom): the sky's bright part where the 3D leaves it visible
         if (pc.sky.y > 0.0) {
             // A sky hidden by the scroll fog is just fog: it glows no more than
@@ -577,7 +628,7 @@ void main() {
         // the overall brightness stays where it was
         // Neither on the menus and selection screens (no game world): their
         // bright art and white cards glowed into a burnt-looking picture
-        float bloom_strength = atm.view.x != 0.0 ? pc.effects.x : 0.0;
+        float bloom_strength = atm.view.x != 0.0 && !SKIPPED(16) ? pc.effects.x : 0.0;
         if (bloom_strength > 0.0) {
             vec3 soft = texture(diffusion, p).rgb;
             float k = 0.3 * bloom_strength * (0.45 + 0.55 * dot(soft, vec3(0.2126, 0.7152, 0.0722)));
@@ -614,8 +665,10 @@ void main() {
         }
         // 2D replacement pictures of the foreground: above the 3D image, below
         // what changed in the 2D layer
-        vec4 pictures = replacement_pictures(vec4(c, 1.0), pic_pos, false);
-        c = pictures.rgb;
+        if (!SKIPPED(8)) {
+            vec4 pictures = replacement_pictures(vec4(c, 1.0), pic_pos, false);
+            c = pictures.rgb;
+        }
         c = c * (1.0 - front.a) + front.rgb;
     }
     // Picture settings from the menu: saturation, then gamma

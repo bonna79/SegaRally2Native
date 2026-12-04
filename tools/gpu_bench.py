@@ -43,6 +43,15 @@ VARIANTS = [
     ("pixel 2d", ["--pixel2d"]),
     ("msaa 4x", ["--aa", "msaa", "--msaa", "4"]),
     ("no prepass", ["SR2_NO_PREPASS=1"]),   # (NAME=VALUE: an environment variable)
+    # The final composition part by part (compose.frag's SKIP; the picture is then wrong)
+    ("compose -fxaa", ["SR2_COMPOSE_SKIP=1"]),
+    ("compose -back", ["SR2_COMPOSE_SKIP=2"]),
+    ("compose -front", ["SR2_COMPOSE_SKIP=4"]),
+    ("compose -pictures", ["SR2_COMPOSE_SKIP=8"]),
+    ("compose -bloom", ["SR2_COMPOSE_SKIP=16"]),
+    ("compose -fog", ["SR2_COMPOSE_SKIP=32"]),
+    ("compose -all", ["SR2_COMPOSE_SKIP=63"]),
+    ("compose before", ["SR2_COMPOSE_SKIP=64"]),   # (the same picture, without the speed-ups)
     ("metalfx 67", ["SR2_METALFX=67"]),   # (macOS: 3D at 67% of the window, MetalFX's spatial upscale)
     ("metalfx 75", ["SR2_METALFX=75"]),
 ]

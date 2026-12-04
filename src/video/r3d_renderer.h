@@ -198,6 +198,7 @@ private:
 #ifndef _WIN32
         bool prepass = false;                  // r3d.frag's PREPASS (specialization constant 0)
         bool second = false;                   // a second attachment of the same format, blended alike
+        int32_t skip = 0;                      // compose.frag's SKIP (specialization constant 1)
 #endif
     };
     VkPipeline make_pipeline(const PipelineDesc& d);
