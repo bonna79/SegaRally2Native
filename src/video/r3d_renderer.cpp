@@ -2605,10 +2605,6 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     // scaled up; the menus and the HUD stay at the window's resolution.
     // SR2_FULL_SCALE=1 draws it at the full size
     static const bool full_scale = getenv("SR2_FULL_SCALE") != nullptr;
-#ifdef __APPLE__
-    if (mfx_) {}   // MetalFX: shown at the window's size, drawn at its own share of it
-    else
-#endif
     if (supersample_ == 1.0f && !full_scale) {
         constexpr float BUDGET = 1440.0f * 810.0f;
         float pixels = f.lay.view_w * f.lay.scale * f.lay.px_aspect * SCREEN_H * f.lay.scale;
@@ -2619,6 +2615,14 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     f.up_h = std::max(1u, uint32_t(SCREEN_H * f.lay.scale * scale3d));
     f.full_w = upscale_ > 1.0f ? std::max(1u, uint32_t(float(f.up_w) / upscale_ + 0.5f)) : f.up_w;
     f.full_h = upscale_ > 1.0f ? std::max(1u, uint32_t(float(f.up_h) / upscale_ + 0.5f)) : f.up_h;
+#ifdef __APPLE__
+    // MetalFX: drawn at its share of the size above (never more than the steady
+    // 60 Hz budget, so always faster than without it), shown at the window's size
+    if (mfx_) {
+        f.up_w = std::max(1u, uint32_t(f.lay.view_w * f.lay.scale * f.lay.px_aspect * supersample_));
+        f.up_h = std::max(1u, uint32_t(SCREEN_H * f.lay.scale * supersample_));
+    }
+#endif
     {   // (once per size: the 3D's own resolution, RENDER SCALE / --scale)
         static uint32_t logged_w = 0, logged_h = 0;
         if (f.full_w != logged_w || f.full_h != logged_h) {
