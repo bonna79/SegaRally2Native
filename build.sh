@@ -137,6 +137,7 @@ make_app() {
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
+    <key>GCSupportsGameMode</key><true/>
 </dict>
 </plist>
 PLIST
