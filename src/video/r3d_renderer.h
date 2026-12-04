@@ -133,7 +133,13 @@ public:
     void set_sharpen(float amount) { sharpen_ = amount; }
     // FXAA over the finished 3D image (compose.frag): cheap edge smoothing for cards without DLAA
     void set_fxaa(bool on) { fxaa_ = on; }
+#ifdef __APPLE__
+    // (nor with MetalFX's temporal upscaler: it smooths the edges itself, and
+    // FXAA over its picture only blurred the textures)
+    bool fxaa() const { return fxaa_ && !dlaa_.ready() && !(mfx_temporal_ && mfx_); }
+#else
     bool fxaa() const { return fxaa_ && !dlaa_.ready(); }
+#endif
     // Sun shadows (not in the original): the game world casts shadows along
     // the game's own light direction; 0 = off, 1 = default strength
     void set_shadows(float strength) { shadow_strength_ = strength; }
