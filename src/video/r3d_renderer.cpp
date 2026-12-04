@@ -27,7 +27,15 @@
 
 namespace {
 
-constexpr size_t TEXT_CELLS_BYTES = TextHD::ROW_TEXELS * TextHD::ROWS * 4;
+#ifndef _WIN32
+// After TextHD's rows, one more per row of cells: which of the replacement
+// pictures listed can cover each cell (R the first, G one past the last; none
+// when equal), so the composition looks through only those (compose.frag)
+constexpr int TEXT_CELLS_ROWS = TextHD::ROWS + TextHD::CELLS_Y;
+#else
+constexpr int TEXT_CELLS_ROWS = TextHD::ROWS;
+#endif
+constexpr size_t TEXT_CELLS_BYTES = size_t(TextHD::ROW_TEXELS) * TEXT_CELLS_ROWS * 4;
 constexpr size_t SKY_COORDS_BYTES = size_t(TileGen::SKY_COORDS_W) * TileGen::SKY_COORDS_H * 4;
 
 struct ViewportPush {
@@ -260,7 +268,7 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
     if (!create_image(back_, BACK_W, SCREEN_H, VK_FORMAT_B8G8R8A8_UNORM, sampled, VK_IMAGE_ASPECT_COLOR_BIT)) return false;
     if (!create_image(front_, SCREEN_W, SCREEN_H, VK_FORMAT_B8G8R8A8_UNORM, sampled, VK_IMAGE_ASPECT_COLOR_BIT)) return false;
     if (!create_buffer(texture_staging_, 2048 * 2048 * 2, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
-    if (!create_image(text_cells_, TextHD::ROW_TEXELS, TextHD::ROWS, VK_FORMAT_B8G8R8A8_UNORM,
+    if (!create_image(text_cells_, TextHD::ROW_TEXELS, TEXT_CELLS_ROWS, VK_FORMAT_B8G8R8A8_UNORM,
                       sampled, VK_IMAGE_ASPECT_COLOR_BIT))
         return false;
     if (!create_image(sky_coords_, TileGen::SKY_COORDS_W, TileGen::SKY_COORDS_H, VK_FORMAT_B8G8R8A8_UNORM, sampled,
@@ -1113,8 +1121,37 @@ void R3DRenderer::set_layers(const uint32_t* back, const uint32_t* front) {
 }
 
 void R3DRenderer::set_text_cells(const uint32_t* cells) {
+#ifndef _WIN32
+    uint32_t* dst = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(layer_staging_.mapped) + (BACK_W + SCREEN_W) * SCREEN_H * 4);
+    memcpy(dst, cells, size_t(TextHD::ROW_TEXELS) * TextHD::ROWS * 4);
+    // Which pictures can cover each cell (TEXT_CELLS_ROWS): the range of their
+    // indices in the list (row CELLS_Y: texel 0 R the count, then per picture
+    // its rectangle in cells, R x0, G y0, B x1, A y1, and its slot)
+    constexpr int CX = TextHD::CELLS_X, CY = TextHD::CELLS_Y;
+    uint32_t* ranges = dst + size_t(TextHD::ROWS) * TextHD::ROW_TEXELS;
+    for (int y = 0; y < CY; y++) memset(ranges + size_t(y) * TextHD::ROW_TEXELS, 0, CX * 4);
+    const uint32_t* list = cells + size_t(CY) * TextHD::ROW_TEXELS;
+    int pictures = std::min(int(list[0] >> 16 & 0xFF), 255);
+    for (int i = 0; i < pictures && 1 + 2 * i < TextHD::ROW_TEXELS; i++) {
+        uint32_t r = list[1 + 2 * i];
+        int x0 = int(r >> 16 & 0xFF), y0 = int(r >> 8 & 0xFF), x1 = int(r & 0xFF), y1 = int(r >> 24);
+        if (x1 <= x0 || y1 <= y0) continue;   // (covers nothing)
+        // (clamped at both ends as the composition clamps the cell it looks in)
+        int cx0 = std::min(x0, CX - 1), cx1 = std::min(x1 - 1, CX - 1);
+        int cy0 = std::min(y0, CY - 1), cy1 = std::min(y1 - 1, CY - 1);
+        for (int y = cy0; y <= cy1; y++)
+            for (int x = cx0; x <= cx1; x++) {
+                uint32_t& c = ranges[size_t(y) * TextHD::ROW_TEXELS + x];
+                uint32_t first = c >> 16 & 0xFF, end = c >> 8 & 0xFF;
+                if (first == end) first = uint32_t(i);   // (the first one here)
+                end = uint32_t(i + 1);
+                c = 0xFF000000u | first << 16 | end << 8;   // BGRA: R first, G end
+            }
+    }
+#else
     memcpy(static_cast<uint8_t*>(layer_staging_.mapped) + (BACK_W + SCREEN_W) * SCREEN_H * 4, cells,
            TEXT_CELLS_BYTES);
+#endif
 }
 
 void R3DRenderer::set_sky_coords(const uint32_t* coords) {
