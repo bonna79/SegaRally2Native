@@ -40,6 +40,7 @@ VARIANTS = [
     ("aniso 0", ["--aniso", "0"]),
     ("aniso 8", ["--aniso", "8"]),
     ("ao on", ["--ao", "1"]),
+    ("ao before", ["--ao", "1", "SR2_AO_BEFORE=1"]),   # (the same picture, without the speed-ups)
     ("pixel 2d", ["--pixel2d"]),
     ("msaa 4x", ["--aa", "msaa", "--msaa", "4"]),
     ("no prepass", ["SR2_NO_PREPASS=1"]),   # (NAME=VALUE: an environment variable)

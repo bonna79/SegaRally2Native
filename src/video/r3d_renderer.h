@@ -412,6 +412,9 @@ private:
     VkDescriptorSet ao_set_ = VK_NULL_HANDLE;   // world depth + raw occlusion
     VkPipelineLayout ao_layout_ = VK_NULL_HANDLE;
     VkPipeline ao_pass_ = VK_NULL_HANDLE, ao_apply_ = VK_NULL_HANDLE, ao_apply_glow_ = VK_NULL_HANDLE;
+#ifndef _WIN32
+    VkPipeline ao_apply_both_ = VK_NULL_HANDLE;   // the colour and the glow in one pass (record_world_depth)
+#endif
     VkDescriptorSetLayout alpha_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorSet alpha_set_ = VK_NULL_HANDLE;   // jittered alpha, motion vectors, history
     VkPipelineLayout alpha_layout_ = VK_NULL_HANDLE;

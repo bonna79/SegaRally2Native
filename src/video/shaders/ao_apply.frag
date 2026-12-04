@@ -8,6 +8,12 @@
 #include "ao_common.glsl"
 
 layout(location = 0) out vec4 out_factor;
+#ifdef PORTABILITY
+// The same factor into the glow (location 2, as in the 3D pass; 1 is the
+// motion slot, left without an image), in the same pass: the 5x5 smoothing
+// worked out once instead of twice (R3DRenderer::record_world_depth)
+layout(location = 2) out vec4 out_glow;
+#endif
 
 // One texel of the 5x5 around: its occlusion into sum/weight and, with the
 // global illumination on, its bounced light into the part it belongs to
@@ -31,6 +37,9 @@ void main() {
     float d = texelFetch(depth_tex, ivec2(frag), 0).r;
     if (d <= 0.0) {
         out_factor = vec4(1.0);
+#ifdef PORTABILITY
+        out_glow = out_factor;
+#endif
         return;
     }
     float z = AO_NEAR / d;
@@ -75,4 +84,7 @@ void main() {
         factor = ao.gi.x < 0.0 ? bounce * -ao.gi.x : factor * (1.0 + ao.gi.x * bounce);
     }
     out_factor = vec4(factor, 1.0);
+#ifdef PORTABILITY
+    out_glow = out_factor;
+#endif
 }
