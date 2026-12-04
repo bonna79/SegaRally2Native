@@ -436,8 +436,15 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
     li.pBindings = cb;
     vkCreateDescriptorSetLayout(dev_, &li, nullptr, &bloom_set_layout_);
     // Ambient occlusion: world depth and the raw occlusion
+#ifndef _WIN32
+    li.bindingCount = 3;   // (and the depth where each texel of the occlusion was taken)
+#else
     li.bindingCount = 2;
+#endif
     vkCreateDescriptorSetLayout(dev_, &li, nullptr, &ao_set_layout_);
+#ifndef _WIN32
+    li.bindingCount = 2;
+#endif
     // The alpha over time with DLAA: jittered alpha, motion vectors, history
     li.bindingCount = 3;
     vkCreateDescriptorSetLayout(dev_, &li, nullptr, &alpha_set_layout_);
@@ -728,7 +735,7 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
         for (auto& c : cbas) c.colorWriteMask = 0;
     uint32_t attachments = d.glow ? 3 : d.motion ? 2 : 1;
 #ifndef _WIN32
-    if (d.second) attachments = 2;
+    if (d.second || d.second_format != VK_FORMAT_UNDEFINED) attachments = 2;
 #endif
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = attachments;
@@ -743,6 +750,7 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     VkFormat formats[3] = {d.color, d.motion ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_UNDEFINED, VK_FORMAT_R8G8B8A8_UNORM};
 #ifndef _WIN32
     if (d.second) formats[1] = d.color;
+    if (d.second_format != VK_FORMAT_UNDEFINED) formats[1] = d.second_format;
 #endif
     rend.colorAttachmentCount = attachments;
     rend.pColorAttachmentFormats = formats;
@@ -855,7 +863,15 @@ bool R3DRenderer::create_pipelines() {
     glow2.second = true;
     compose_glow2_ = make_pipeline(glow2);
 #endif
+#ifndef _WIN32
+    {   // (and the depth where each texel was taken, for ao_apply.frag)
+        PipelineDesc aod{.vs = c_vs, .fs = ao_fs, .layout = ao_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT};
+        aod.second_format = VK_FORMAT_R32_SFLOAT;
+        ao_pass_ = make_pipeline(aod);
+    }
+#else
     ao_pass_ = make_pipeline({.vs = c_vs, .fs = ao_fs, .layout = ao_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT});
+#endif
     ao_apply_ = make_pipeline({.vs = c_vs, .fs = aoa_fs, .layout = ao_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT,
                                .samples = samples_, .multiply = true});
     ao_apply_glow_ = make_pipeline({.vs = c_vs, .fs = aoa_fs, .layout = ao_layout_, .color = VK_FORMAT_R8G8B8A8_UNORM,
@@ -895,6 +911,9 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     destroy_image(alpha_history_);
     for (Image* img : {&glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &diff_a_, &diff_b_})
         destroy_image(*img);
+#ifndef _WIN32
+    destroy_image(ao_depth_);
+#endif
 #ifdef __APPLE__
     if (mfx_) create_shared_image(color_, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     else
@@ -938,6 +957,20 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     // bounced light of the global illumination)
     create_image(ao_, (w + 1) / 2, (h + 1) / 2, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                  VK_IMAGE_ASPECT_COLOR_BIT);
+#ifndef _WIN32
+    create_image(ao_depth_, (w + 1) / 2, (h + 1) / 2, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                 VK_IMAGE_ASPECT_COLOR_BIT);
+    {
+        VkDescriptorImageInfo di{nearest_, ao_depth_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet dw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        dw.dstSet = ao_set_;
+        dw.dstBinding = 2;
+        dw.descriptorCount = 1;
+        dw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        dw.pImageInfo = &di;
+        vkUpdateDescriptorSets(dev_, 1, &dw, 0, nullptr);
+    }
+#endif
     {
         VkDescriptorImageInfo src[2] = {
             {nearest_, depth_resolved_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -2279,7 +2312,46 @@ void R3DRenderer::record_world_depth(const Frame& f, const R3DViewport& w, bool 
     };
     ao_.layout = VK_IMAGE_LAYOUT_UNDEFINED;   // fully rewritten
     transition(cmd, ao_, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+#ifndef _WIN32
+    // SR2_AO_BEFORE=1: the occlusion smoothed and applied as before (two passes,
+    // the depth read from the full-size image), the same picture, to compare: gpu_bench
+    static const bool ao_before = getenv("SR2_AO_BEFORE") != nullptr;
+    ap[21] = ao_before ? 1.0f : 0.0f;   // (ao_common.glsl light.y)
+    {   // with the depth where each texel was taken, into ao_depth_
+        ao_depth_.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        transition(cmd, ao_depth_, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        const uint32_t tw = (out_w + 1) / 2, th = (out_h + 1) / 2;
+        VkRenderingAttachmentInfo at[2]{};
+        for (int i = 0; i < 2; i++) {
+            at[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            at[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            at[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            at[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        at[0].imageView = ao_.view;
+        at[1].imageView = ao_depth_.view;
+        VkRenderingInfo ar{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ar.renderArea = {{0, 0}, {tw, th}};
+        ar.layerCount = 1;
+        ar.colorAttachmentCount = 2;
+        ar.pColorAttachments = at;
+        vkCmdBeginRendering(cmd, &ar);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_pass_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_layout_, 0, 1, &ao_set_, 0, nullptr);
+        if (rt_.ready())
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_layout_, 1, 1, &r3d_set_, 0, nullptr);
+        VkViewport fv{0, 0, float(tw), float(th), 0, 1};
+        vkCmdSetViewport(cmd, 0, 1, &fv);
+        VkRect2D fr{{0, 0}, {tw, th}};
+        vkCmdSetScissor(cmd, 0, 1, &fr);
+        vkCmdPushConstants(cmd, ao_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ap), ap);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+        transition(cmd, ao_depth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+#else
     fullscreen(ao_pass_, ao_, ao_.view, (out_w + 1) / 2, (out_h + 1) / 2);
+#endif
     transition(cmd, ao_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     // Multiplied into the colour as drawn so far (the opaque world)
     Image& ctarget = msaa ? color_ms_ : color_;
@@ -2287,9 +2359,7 @@ void R3DRenderer::record_world_depth(const Frame& f, const R3DViewport& w, bool 
     // base: its pale walls, darkened, still glowed in full as white blots)
     Image& gtarget = msaa ? glow_ms_ : glow_;
 #ifndef _WIN32
-    // (both in one pass: the smoothing of the occlusion worked out once;
-    // SR2_AO_BEFORE=1: in two as before, the same picture, to compare: gpu_bench)
-    static const bool ao_before = getenv("SR2_AO_BEFORE") != nullptr;
+    // (both in one pass: the smoothing of the occlusion worked out once)
     if (ao_before) {
         fullscreen(ao_apply_, ctarget, ctarget.view, out_w, out_h);
         fullscreen(ao_apply_glow_, gtarget, gtarget.view, out_w, out_h);
@@ -2966,6 +3036,9 @@ void R3DRenderer::shutdown() {
     for (Image* img : {&texture_ram_, &back_, &front_, &text_cells_, &sky_coords_, &color_, &color_ms_, &depth_, &motion_, &dlaa_out_, &alpha_out_, &alpha_history_,
                         &glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &shadow_map_, &exposure_, &diff_a_, &diff_b_, &blank_color_, &blank_depth_, &car_probe_})
         destroy_image(*img);
+#ifndef _WIN32
+    destroy_image(ao_depth_);
+#endif
     for (Image& img : replacements_) destroy_image(img);
     for (auto& [slot, img] : overlay_images_) destroy_image(img);
     for (Buffer* b : {&texture_staging_, &layer_staging_, &vertices_, &atmosphere_uniform_}) destroy_buffer(*b);

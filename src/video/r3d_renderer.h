@@ -199,6 +199,7 @@ private:
         bool prepass = false;                  // r3d.frag's PREPASS (specialization constant 0)
         bool second = false;                   // a second attachment of the same format, blended alike
         int32_t skip = 0;                      // compose.frag's SKIP (specialization constant 1)
+        VkFormat second_format = VK_FORMAT_UNDEFINED;   // a second attachment of this format (ao.frag's depth)
 #endif
     };
     VkPipeline make_pipeline(const PipelineDesc& d);
@@ -250,6 +251,9 @@ private:
     float saturation_ = 1, gamma_ = 1;
     Image depth_resolved_;   // MSAA: sample 0 of the world's depth, for the ambient occlusion
     Image ao_;               // raw ambient occlusion (R8)
+#ifndef _WIN32
+    Image ao_depth_;         // the depth where each texel of ao_ was taken (R32F, the same value): ao_apply.frag
+#endif
     float ao_strength_ = 0;
     bool sun_ = false;
     bool reflections_ = true;

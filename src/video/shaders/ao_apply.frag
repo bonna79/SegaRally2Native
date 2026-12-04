@@ -20,7 +20,12 @@ layout(location = 2) out vec4 out_glow;
 void tap(ivec2 centre, ivec2 o, ivec2 size, ivec2 full, float z, bool gi,
          inout float sum, inout float weight, inout vec4 part) {
     ivec2 q = clamp(centre + o, ivec2(0), size - 1);
+#ifdef PORTABILITY
+    // (the same value, from the small image ao.frag wrote it into)
+    float dq = ao.light.y != 0.0 ? texelFetch(depth_tex, min(q * 2, full - 1), 0).r : texelFetch(ao_depth_tex, q, 0).r;
+#else
     float dq = texelFetch(depth_tex, min(q * 2, full - 1), 0).r;   // where that texel was taken
+#endif
     if (dq <= 0.0) return;
     // a surface seen at a slant (a board along the road) changes depth
     // fast from texel to texel: a tight tolerance left its rays' pattern
