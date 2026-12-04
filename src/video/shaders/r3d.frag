@@ -36,6 +36,10 @@ layout(constant_id = 2) const int SKIP = 0;
 // The light in the fog read from mist_image (mist.frag, the world viewport's
 // pipelines) instead of worked out here
 layout(constant_id = 3) const bool MIST_IMAGE = false;
+// The sun's shadow map (R3DRenderer::shadow_): known when the pipeline is made,
+// so the lighting after the alpha test (never reached there) is left out of it
+// and the shorter shader runs faster
+layout(constant_id = 4) const bool SHADOW_MAP = false;
 #else
 #define SKIPPED(bit) false
 #endif
@@ -591,7 +595,7 @@ void main() {
 #ifdef PORTABILITY
     // The shadow pass (and the solid surfaces' depth, PREPASS) write depth only: the texture matters there just for
     // its alpha (and without TEX_ALPHA or ALPHA_TEST its alpha is taken as 1)
-    bool shadow_pass = vp.fog_color.w < 0.0 || PREPASS;
+    bool shadow_pass = vp.fog_color.w < 0.0 || PREPASS || SHADOW_MAP;
     if ((flags & TEXTURED) != 0u && (!shadow_pass || (flags & (TEX_ALPHA | ALPHA_TEST)) != 0u)) {
 #else
     if ((flags & TEXTURED) != 0u) {

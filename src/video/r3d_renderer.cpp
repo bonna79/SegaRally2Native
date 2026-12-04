@@ -631,12 +631,13 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     // 2 r3d.frag's SKIP (SR2_3D_SKIP=N, to measure the 3D part by part: the
     // picture is then wrong)
     static const int32_t skip3d = getenv("SR2_3D_SKIP") ? atoi(getenv("SR2_3D_SKIP")) : 0;
-    struct { VkBool32 prepass; int32_t skip, skip3d; VkBool32 mist; } spec_data{d.prepass ? VK_TRUE : VK_FALSE, d.skip, skip3d,
-                                                                             d.mist_image ? VK_TRUE : VK_FALSE};
-    const VkSpecializationMapEntry spec_entries[4] = {{0, 0, sizeof(VkBool32)}, {1, 4, sizeof(int32_t)}, {2, 8, sizeof(int32_t)},
-                                                      {3, 12, sizeof(VkBool32)}};   // (3: r3d.frag's MIST_IMAGE)
-    VkSpecializationInfo spec{4, spec_entries, sizeof(spec_data), &spec_data};
-    if (d.prepass || d.skip || skip3d || d.mist_image) stages[1].pSpecializationInfo = &spec;
+    struct { VkBool32 prepass; int32_t skip, skip3d; VkBool32 mist, shadow; } spec_data{
+        d.prepass ? VK_TRUE : VK_FALSE, d.skip, skip3d, d.mist_image ? VK_TRUE : VK_FALSE, d.shadow_map ? VK_TRUE : VK_FALSE};
+    // (3: r3d.frag's MIST_IMAGE, 4: its SHADOW_MAP)
+    const VkSpecializationMapEntry spec_entries[5] = {{0, 0, sizeof(VkBool32)}, {1, 4, sizeof(int32_t)}, {2, 8, sizeof(int32_t)},
+                                                      {3, 12, sizeof(VkBool32)}, {4, 16, sizeof(VkBool32)}};
+    VkSpecializationInfo spec{5, spec_entries, sizeof(spec_data), &spec_data};
+    if (d.prepass || d.skip || skip3d || d.mist_image || d.shadow_map) stages[1].pSpecializationInfo = &spec;
 #endif
 
     VkVertexInputBindingDescription binding{0, sizeof(R3DVertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -848,8 +849,17 @@ bool R3DRenderer::create_pipelines() {
     PipelineDesc blob = translucent;
     blob.once = true;
     blob_ = make_pipeline(blob);
+#ifndef _WIN32
+    {   // (the lighting left out of it: r3d.frag SHADOW_MAP; SR2_SHADOW_BEFORE=1 as before, to compare)
+        PipelineDesc sd{.vs = r3d_vs, .fs = r3d_fs, .layout = r3d_layout_, .color = VK_FORMAT_UNDEFINED,
+                        .depth = true, .depth_write = true, .vertex_input = true};
+        sd.shadow_map = !getenv("SR2_SHADOW_BEFORE");
+        shadow_ = make_pipeline(sd);
+    }
+#else
     shadow_ = make_pipeline({.vs = r3d_vs, .fs = r3d_fs, .layout = r3d_layout_, .color = VK_FORMAT_UNDEFINED,
                              .depth = true, .depth_write = true, .vertex_input = true});
+#endif
     // Full-screen passes: a triangle over the target, no vertex input
     compose_format_ = vk_->swap_format();
     PipelineDesc compose{.vs = c_vs, .fs = c_fs, .layout = compose_layout_, .color = compose_format_};
