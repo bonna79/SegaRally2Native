@@ -194,6 +194,7 @@ private:
                                                // is still clear, and it is marked (the cars' patch, blob_)
 #ifndef _WIN32
         bool prepass = false;                  // r3d.frag's PREPASS (specialization constant 0)
+        bool second = false;                   // a second attachment of the same format, blended alike
 #endif
     };
     VkPipeline make_pipeline(const PipelineDesc& d);
@@ -398,6 +399,11 @@ private:
     VkPipelineLayout bloom_layout_ = VK_NULL_HANDLE;
     VkPipeline bloom_ = VK_NULL_HANDLE;
     VkPipeline compose_glow_ = VK_NULL_HANDLE;   // the composition in glow mode: the sky's share of the bloom
+#ifndef _WIN32
+    // The glow and scene modes in one pass: into bloom_a_ and diff_a_ (record_bloom)
+    VkPipeline compose_glow2_ = VK_NULL_HANDLE;
+    bool diff_scene_drawn_ = false;   // this frame, by record_bloom
+#endif
     VkDescriptorSetLayout ao_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorSet ao_set_ = VK_NULL_HANDLE;   // world depth + raw occlusion
     VkPipelineLayout ao_layout_ = VK_NULL_HANDLE;

@@ -8,6 +8,11 @@
 // HD HUD off (or --pixel2d) as plain, even pixels (sharp_pixels).
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
+#ifdef PORTABILITY
+// Glow and scene modes together (R3DRenderer::record_bloom): the glow into
+// color, the scene into scene_color, from the same work
+layout(location = 1) out vec4 scene_color;
+#endif
 layout(set = 0, binding = 0) uniform sampler2D scene3d;
 layout(set = 0, binding = 1) uniform sampler2D layer2d_front;
 layout(set = 0, binding = 2) uniform sampler2D layer2d_back;
@@ -326,11 +331,28 @@ float fxaa_luma(vec2 q) {
 }
 
 // Where to sample the 3D image at p (p itself away from edges)
+#ifdef PORTABILITY
+// (and the centre and its four neighbours, read here, for the sharpening to
+// use again instead of reading them a second time)
+float luma_of(vec3 c) {
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    return sqrt(l / (1.0 + l));   // (as fxaa_luma)
+}
+vec2 fxaa(vec2 p, out vec3 cM, out vec3 cN, out vec3 cS, out vec3 cW, out vec3 cE) {
+    vec2 t = 1.0 / vec2(textureSize(scene3d, 0));
+    cM = texture(scene3d, p).rgb;
+    cN = texture(scene3d, p - vec2(0.0, t.y)).rgb, cS = texture(scene3d, p + vec2(0.0, t.y)).rgb;
+    cW = texture(scene3d, p - vec2(t.x, 0.0)).rgb, cE = texture(scene3d, p + vec2(t.x, 0.0)).rgb;
+    float lM = luma_of(cM);
+    float lN = luma_of(cN), lS = luma_of(cS);
+    float lW = luma_of(cW), lE = luma_of(cE);
+#else
 vec2 fxaa(vec2 p) {
     vec2 t = 1.0 / vec2(textureSize(scene3d, 0));
     float lM = fxaa_luma(p);
     float lN = fxaa_luma(p - vec2(0.0, t.y)), lS = fxaa_luma(p + vec2(0.0, t.y));
     float lW = fxaa_luma(p - vec2(t.x, 0.0)), lE = fxaa_luma(p + vec2(t.x, 0.0));
+#endif
     float lo = min(lM, min(min(lN, lS), min(lW, lE))), hi = max(lM, max(max(lN, lS), max(lW, lE)));
     float range = hi - lo;
     if (range < max(0.0833, hi * 0.166)) return p;
@@ -399,7 +421,13 @@ void main() {
     vec3 c = vec3(0.0);
     if (p.x >= 0.0 && p.y >= 0.0 && p.x <= 1.0 && p.y <= 1.0) {
         // FXAA: the 3D image (and its alpha, premultiplied alike) sampled across the edges
+#ifdef PORTABILITY
+        vec3 cM, cN, cS, cW, cE;
+        bool read5 = pc.sharpen.y > 0.5;   // (FXAA read the five)
+        vec2 pf = read5 ? fxaa(p, cM, cN, cS, cW, cE) : p;
+#else
         vec2 pf = pc.sharpen.y > 0.5 ? fxaa(p) : p;
+#endif
         vec4 s = texture(scene3d, pf);
         // With DLAA the alpha comes from its own anti-aliasing pass, steady
         // from frame to frame like the colour
@@ -409,8 +437,16 @@ void main() {
         // strong edges are left alone (no halos); not on the edges FXAA smoothed
         if (pc.sharpen.x > 0.0 && s.a > 0.0 && pf == p) {
             vec2 t = 1.0 / vec2(textureSize(scene3d, 0));
+#ifdef PORTABILITY
+            vec3 a = cN, b = cW, d = cE, e = cS;
+            if (!read5) {
+                a = texture(scene3d, p - vec2(0.0, t.y)).rgb, b = texture(scene3d, p - vec2(t.x, 0.0)).rgb;
+                d = texture(scene3d, p + vec2(t.x, 0.0)).rgb, e = texture(scene3d, p + vec2(0.0, t.y)).rgb;
+            }
+#else
             vec3 a = texture(scene3d, p - vec2(0.0, t.y)).rgb, b = texture(scene3d, p - vec2(t.x, 0.0)).rgb;
             vec3 d = texture(scene3d, p + vec2(t.x, 0.0)).rgb, e = texture(scene3d, p + vec2(0.0, t.y)).rgb;
+#endif
             vec3 lo = min(s.rgb, min(min(a, b), min(d, e))), hi = max(s.rgb, max(max(a, b), max(d, e)));
             vec3 amp = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
             vec3 w = -amp * mix(0.125, 0.2, pc.sharpen.x);
@@ -514,6 +550,10 @@ void main() {
                 near_sun = mix(0.2, 1.0, pow(max(dot(dir, atm.sun.xyz), 0.0), 8.0));
             }
             color = vec4(b * smoothstep(0.55, 1.0, peak) * near_sun * pc.sky.y, 0.0);
+#ifdef PORTABILITY
+            // (sky.w 3 as well: the scene mode too, into scene_color below)
+            if (!(pc.sky.w > 2.5 && pc.sky.w < 3.5))
+#endif
             return;
         }
         // Transparent 2D texels are all zero, so filtered 2D colours are
@@ -524,6 +564,10 @@ void main() {
         // pass blends over it
         c = c * (1.0 - s.a) + s.rgb;
         if (pc.sky.w > 2.5) {   // scene mode
+#ifdef PORTABILITY
+            scene_color = vec4(c, 0.0);
+            if (pc.sky.y > 0.0) return;   // (with the glow mode: color has the glow)
+#endif
             color = vec4(c, 0.0);
             return;
         }
