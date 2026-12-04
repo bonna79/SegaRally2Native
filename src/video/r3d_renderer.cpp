@@ -613,6 +613,9 @@ VkPipeline R3DRenderer::make_pipeline(const PipelineDesc& d) {
     VkSpecializationMapEntry prepass_entry{0, 0, sizeof(VkBool32)};
     VkSpecializationInfo prepass_spec{1, &prepass_entry, sizeof(VkBool32), &prepass};
     if (d.prepass) stages[1].pSpecializationInfo = &prepass_spec;
+    VkSpecializationMapEntry skip_entry{1, 0, sizeof(int32_t)};
+    VkSpecializationInfo skip_spec{1, &skip_entry, sizeof(int32_t), &d.skip};
+    if (d.skip) stages[1].pSpecializationInfo = &skip_spec;
 #endif
 
     VkVertexInputBindingDescription binding{0, sizeof(R3DVertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -818,7 +821,15 @@ bool R3DRenderer::create_pipelines() {
     // Full-screen passes: a triangle over the target, no vertex input
     compose_format_ = vk_->swap_format();
     PipelineDesc compose{.vs = c_vs, .fs = c_fs, .layout = compose_layout_, .color = compose_format_};
+#ifndef _WIN32
+    // (SR2_COMPOSE_SKIP=N: parts of the final composition left out, to measure them: compose.frag)
+    PipelineDesc final_compose = compose;
+    final_compose.skip = getenv("SR2_COMPOSE_SKIP") ? atoi(getenv("SR2_COMPOSE_SKIP")) : 0;
+    if (final_compose.skip) printf("[video] composition without parts %d (a measurement: the picture is wrong)\n", final_compose.skip);
+    compose_ = make_pipeline(final_compose);
+#else
     compose_ = make_pipeline(compose);
+#endif
     PipelineDesc blur{.vs = c_vs, .fs = b_fs, .layout = bloom_layout_, .color = VK_FORMAT_R8G8B8A8_UNORM};
     bloom_ = make_pipeline(blur);
     // A twentieth of the way per frame: the eye adapts over about a second
