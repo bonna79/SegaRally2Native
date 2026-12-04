@@ -38,7 +38,13 @@ vec4 decode(uint t, uint fmt) {
 // Wraps a texel coordinate inside the texture rectangle (repeat or mirror)
 int wrap(int c, int size, bool mirror) {
     int period = mirror ? size * 2 : size;
+#ifdef PORTABILITY
+    // (sizes are powers of two: the same as the modulo below, and Apple GPUs
+    // have no integer division, each % being a long routine)
+    int m = c & (period - 1);
+#else
     int m = ((c % period) + period) % period;
+#endif
     return (mirror && m >= size) ? period - 1 - m : m;
 }
 

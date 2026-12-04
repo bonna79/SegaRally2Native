@@ -114,8 +114,12 @@ bool load_vulkan_library() {
             const bool named = getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES");
             std::vector<std::string> icds;
             if (!named) {
-                for (const auto& e : fs::directory_iterator(frameworks / "share" / "vulkan" / "icd.d", ec))
-                    if (e.path().extension() == ".json") icds.push_back(e.path().string());
+                // (manifests in Resources/vulkan/icd.d; older apps: Frameworks/share/vulkan/icd.d)
+                for (const fs::path& dir : {fs::path(base) / "vulkan" / "icd.d", frameworks / "share" / "vulkan" / "icd.d"}) {
+                    for (const auto& e : fs::directory_iterator(dir, ec))
+                        if (e.path().extension() == ".json") icds.push_back(e.path().string());
+                    if (!icds.empty()) break;
+                }
                 std::sort(icds.begin(), icds.end(), driver_first);
                 if (!icds.empty()) setenv("VK_DRIVER_FILES", icds.front().c_str(), 1), setenv("VK_ICD_FILENAMES", icds.front().c_str(), 1);
             }
