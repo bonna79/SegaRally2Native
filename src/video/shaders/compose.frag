@@ -234,7 +234,16 @@ const int OVERLAY_ROW = 48;          // after the cells: the replacement picture
 // below the 3D image over `under` (premultiplied), at `pos` in 2D pixels.
 // Listed in the last row of the text cells (text_hd.h): rectangle in cells,
 // then slot in R and 1 in G for the layers below the 3D image.
+#ifdef PORTABILITY
+// (pos_dx, pos_dy: how `pos` changes from one window pixel to the next, taken
+// by the caller where every pixel of a 2x2 block runs: in the loop below the
+// pixels beside a cell edge look at other pictures, and the derivatives the
+// sampler took there itself came out wrong, a thin line along the right and
+// bottom edges of the pictures, the rev counter's and the stage top 3's)
+vec4 replacement_pictures(vec4 under, vec2 pos, vec2 pos_dx, vec2 pos_dy, bool below_3d) {
+#else
 vec4 replacement_pictures(vec4 under, vec2 pos, bool below_3d) {
+#endif
     int pictures = int(texelFetch(text_cells, ivec2(0, OVERLAY_ROW), 0).r * 255.0 + 0.5);
 #ifdef PORTABILITY
     // Only the pictures that can cover this cell (R3DRenderer::set_text_cells):
@@ -289,7 +298,12 @@ vec4 replacement_pictures(vec4 under, vec2 pos, bool below_3d) {
             ivec2 block = clamp(ivec2((pos - vec2(cell) * 8.0) / 2.0), ivec2(0), ivec2(3));
             if (!numbered && blocks != 0u && ((blocks >> uint(block.y * 4 + block.x)) & 1u) == 0u) continue;
         }
+#ifdef PORTABILITY
+        vec2 size = rect.zw - rect.xy;
+        vec4 o = textureGrad(overlays[nonuniformEXT(uint(info.r * 255.0 + 0.5))], r, pos_dx / size, pos_dy / size);
+#else
         vec4 o = texture(overlays[nonuniformEXT(uint(info.r * 255.0 + 0.5))], r);
+#endif
         o.a *= cover;
         under = under * (1.0 - o.a) + vec4(clamp(o.rgb + pc.hud.z, 0.0, 1.0) * o.a, o.a);
     }
@@ -515,7 +529,12 @@ void main() {
         }
         // 2D replacement pictures of the layers below the 3D image (title and
         // tutorial screens), inside the 4:3 area
+#ifdef PORTABILITY
+        vec2 below_pos = q * vec2(SIZE_2D), below_dx = dFdx(below_pos), below_dy = dFdy(below_pos);
+        if (inside_43 && !back_hidden) back = replacement_pictures(back, below_pos, below_dx, below_dy, true);
+#else
         if (inside_43 && !back_hidden) back = replacement_pictures(back, q * vec2(SIZE_2D), true);
+#endif
         vec4 front;
         float shift = pc.hud.x;
         float row = q.y * 384.0;
@@ -685,7 +704,11 @@ void main() {
         // 2D replacement pictures of the foreground: above the 3D image, below
         // what changed in the 2D layer
         if (!SKIPPED(8)) {
+#ifdef PORTABILITY
+            vec4 pictures = replacement_pictures(vec4(c, 1.0), pic_pos, dFdx(pic_pos), dFdy(pic_pos), false);
+#else
             vec4 pictures = replacement_pictures(vec4(c, 1.0), pic_pos, false);
+#endif
             c = pictures.rgb;
         }
         c = c * (1.0 - front.a) + front.rgb;
