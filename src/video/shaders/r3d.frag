@@ -298,10 +298,32 @@ vec4 bilinear(ivec2 base, ivec2 size, vec2 st, int level, uint fmt) {
             i0[k] = clamp(i0[k], first[k], first[k] + s[k] - 1);
             i1[k] = clamp(i1[k], first[k], first[k] + s[k] - 1);
         }
+#ifdef PORTABILITY
+    // The same four texels with half the work: each axis wrapped once, and
+    // when they lie side by side in texture RAM (nearly always) one gather
+    // reads all four instead of four reads
+    bvec2 mirror = bvec2((flags & MIRROR_U) != 0u, (flags & MIRROR_V) != 0u);
+    ivec2 w0 = ivec2(wrap(i0.x, s.x, mirror.x), wrap(i0.y, s.y, mirror.y));
+    ivec2 w1 = ivec2(wrap(i1.x, s.x, mirror.x), wrap(i1.y, s.y, mirror.y));
+    ivec2 p0 = ivec2((b.x + w0.x) & 2047, (b.y & 1024) | ((b.y + w0.y) & 1023));
+    ivec2 p1 = ivec2((b.x + w1.x) & 2047, (b.y & 1024) | ((b.y + w1.y) & 1023));
+    uvec4 t;   // texels (p0.x, p0.y), (p1.x, p0.y), (p0.x, p1.y), (p1.x, p1.y)
+    if (p1 == p0 + 1) {
+        // gather order: (x0, y1), (x1, y1), (x1, y0), (x0, y0)
+        uvec4 g = textureGather(texture_ram, (vec2(p0) + 1.0) / 2048.0, 0);
+        t = uvec4(g.w, g.z, g.x, g.y);
+    } else {
+        t = uvec4(texelFetch(texture_ram, p0, 0).r, texelFetch(texture_ram, ivec2(p1.x, p0.y), 0).r,
+                  texelFetch(texture_ram, ivec2(p0.x, p1.y), 0).r, texelFetch(texture_ram, p1, 0).r);
+    }
+    vec4 a = decode(t.x, fmt), bb = decode(t.y, fmt), c = decode(t.z, fmt), d = decode(t.w, fmt);
+    if ((flags & (TEX_ALPHA | ALPHA_TEST)) == 0u) a.a = bb.a = c.a = d.a = 1.0;   // (as fetch())
+#else
     vec4 a = fetch(b, s, i0, fmt);
     vec4 bb = fetch(b, s, ivec2(i1.x, i0.y), fmt);
     vec4 c = fetch(b, s, ivec2(i0.x, i1.y), fmt);
     vec4 d = fetch(b, s, i1, fmt);
+#endif
     a.rgb *= a.a;
     bb.rgb *= bb.a;
     c.rgb *= c.a;
