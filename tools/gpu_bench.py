@@ -41,6 +41,7 @@ VARIANTS = [
     ("ao on", ["--ao", "1"]),
     ("pixel 2d", ["--pixel2d"]),
     ("msaa 4x", ["--aa", "msaa", "--msaa", "4"]),
+    ("no prepass", ["SR2_NO_PREPASS=1"]),   # (NAME=VALUE: an environment variable)
 ]
 # --replay leaves save/settings.ini out (the code's defaults, MSAA 4x): as the
 # game starts on a Mac (no NVIDIA card, nothing saved), FXAA
@@ -60,6 +61,8 @@ def measure(exe, snap, args, reports, timeout):
     """Average ms per image of each pass over `reports` [gpu] lines (one every
     300 images), the first one left out (start-up). Also the game's last lines."""
     env = dict(os.environ, SR2_GPUTIME="1")
+    env.update(a.split("=", 1) for a in args if "=" in a and not a.startswith("-"))
+    args = [a for a in args if not ("=" in a and not a.startswith("-"))]
     p = subprocess.Popen([exe, "--replay", snap] + BASE + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          env=env, text=True, bufsize=1)
     lines = queue.Queue()
