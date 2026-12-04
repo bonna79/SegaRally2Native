@@ -330,7 +330,12 @@ static void apply_picture_options(R3DRenderer& renderer, const Options& o) {
     renderer.set_reflections(o.reflections);
     renderer.set_global_illumination(o.gi);
     r3d_set_sr2_dust(o.dust);
+#ifdef __APPLE__
+    static const float LEVELS[4] = {0.0f, 0.25f, 0.5f, 1.0f};   // LOW, MEDIUM (as before), HIGH
+    renderer.set_sharpen(o.sharpen ? LEVELS[std::clamp(o.sharpen_level, 1, 3)] : 0.0f);
+#else
     renderer.set_sharpen(o.sharpen ? 0.5f : 0.0f);
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -365,6 +370,20 @@ int main(int argc, char** argv) {
     if (!parse_options(g_opt, argc, argv, nullptr, exit_code)) return exit_code;
     for (int i = 1; i < argc; i++)   // chosen on the command line instead
         if (strcmp(argv[i], "--aa") == 0 || strcmp(argv[i], "--msaa") == 0) aa_auto = false;
+#ifdef __APPLE__
+    // UPSCALER and its QUALITY (settings.ini) for the renderer, which reads
+    // SR2_METALFX*; set by hand they win. Ours are taken away once it has
+    // started, so a RESTART NOW (a new process with this environment) reads the
+    // file again
+    bool mfx_env[2] = {false, false};
+    if (g_opt.menu) {
+        static const char* const PCT[4] = {"67", "75", "85", "100"};
+        if ((mfx_env[0] = getenv("SR2_METALFX") == nullptr))
+            setenv("SR2_METALFX", ini.upscaler == 0 ? "0" : PCT[std::clamp(ini.upscale_quality, 0, ini.upscaler == 2 ? 3 : 2)], 1);
+        if ((mfx_env[1] = getenv("SR2_METALFX_TEMPORAL") == nullptr))
+            setenv("SR2_METALFX_TEMPORAL", ini.upscaler == 2 ? "1" : "0", 1);
+    }
+#endif
     // What the options set outside the struct: emulation globals and the controls
     g_data_dir = g_opt.data_dir;
     g_frame_limit = g_opt.frame_limit;
@@ -519,6 +538,10 @@ int main(int argc, char** argv) {
     const bool dlss_failed = g_opt.dlaa && !renderer.dlaa_active();
     if (dlss_failed) g_opt.dlaa = false, g_opt.dlss = 0, g_opt.fxaa = true, g_opt.msaa = 1;
     renderer.set_fxaa(g_opt.fxaa);
+#ifdef __APPLE__
+    if (mfx_env[0]) unsetenv("SR2_METALFX");
+    if (mfx_env[1]) unsetenv("SR2_METALFX_TEMPORAL");
+#endif
     apply_picture_options(renderer, g_opt);
     if (g_opt.haze > 0) printf("[video] distance haze on (strength %.2f)\n", g_opt.haze);
     if (aa_auto) {   // what the first run got: the menu shows it, and saves it with the first setting changed
@@ -729,6 +752,10 @@ int main(int argc, char** argv) {
         }
         printf("[display] %zu resolutions\n", frontend.resolutions.size());
         frontend.scale_at_launch = s.render_scale;
+#ifdef __APPLE__
+        frontend.upscaler_at_launch = s.upscaler;
+        frontend.quality_at_launch = s.upscale_quality;
+#endif
         g_max_fps = s.max_fps;
         g_background_fps = s.background_fps;
         presenter.set_vsync(s.vsync);
@@ -1379,6 +1406,9 @@ int main(int argc, char** argv) {
                     g_opt.dust = s.dust;
                     g_opt.object_distance = s.object_distance;   // the game thread's next frame (game_hooks.cpp)
                     g_opt.sharpen = s.sharpen;
+#ifdef __APPLE__
+                    g_opt.sharpen_level = s.sharpen_level;
+#endif
                     if (g_opt.classic_hud != !s.hd_hud) {
                         g_opt.classic_hud = !s.hd_hud;
                         shown = ~0ull;   // compose the 2D layer again even while the game stands still

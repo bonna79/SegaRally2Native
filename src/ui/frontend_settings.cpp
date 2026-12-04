@@ -77,6 +77,11 @@ void FrontendSettings::load(const char* path, const char* section) {
         else if (k == "dust") dust = v != "original" && v != "0";
         else if (k == "object_distance") object_distance = std::clamp((atoi(value) + 25) / 50 * 50, 100, 250);
         else if (k == "sharpen") sharpen = on;
+#ifdef __APPLE__
+        else if (k == "sharpen_level") sharpen_level = v == "low" ? 1 : v == "high" ? 3 : 2;
+        else if (k == "upscaler") upscaler = v == "off" ? 0 : v == "temporal" ? 2 : 1;
+        else if (k == "upscaler_quality") upscale_quality = v == "performance" ? 0 : v == "quality" ? 2 : v == "native" ? 3 : 1;
+#endif
         else if (k == "hd_hud" || k == "hd_text") hd_hud = on;
         else if (k == "hd_liveries") hd_liveries = on;
         else if (k == "difficulty") {
@@ -126,6 +131,13 @@ std::string FrontendSettings::text(bool section) const {
     out += buf;
     snprintf(buf, sizeof(buf), "dlss_model = %s\n", MODELS[std::clamp(dlss_model, 0, 3)]);
     out += buf;
+#ifdef __APPLE__
+    static const char* const UPSCALERS[3] = {"off", "spatial", "temporal"};
+    static const char* const QUALITIES[4] = {"performance", "balanced", "quality", "native"};
+    snprintf(buf, sizeof(buf), "sharpen_level = %s\nupscaler = %s\nupscaler_quality = %s\n",
+             BLOOM[std::clamp(sharpen_level, 1, 3)], UPSCALERS[std::clamp(upscaler, 0, 2)], QUALITIES[std::clamp(upscale_quality, 0, 3)]);
+    out += buf;
+#endif
     if (!section) {
         static const char* const FORMATS[2] = {"dirt", "ogs-ts"};
         snprintf(buf, sizeof(buf), "telemetry = %d\ntelemetry_format = %s\ntelemetry_port = %d\n",

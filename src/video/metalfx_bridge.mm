@@ -1,4 +1,4 @@
-// MetalFX's spatial upscaler between two parts of a Vulkan frame (metalfx_bridge.h).
+// MetalFX's spatial or temporal upscaler between two parts of a Vulkan frame (metalfx_bridge.h).
 // Built on macOS only, with ARC (CMakeLists.txt)
 #include "metalfx_bridge.h"
 
@@ -7,6 +7,7 @@
 #import <MetalFX/MetalFX.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 
 namespace metalfx {
@@ -21,9 +22,13 @@ struct Impl {
     id<MTLCommandQueue> queue = nil;
     id<MTLSharedEvent> event = nil;
     dispatch_queue_t relay = nil;
-    id<MTLHeap> in_heap = nil, out_heap = nil;
+    id<MTLHeap> in_heap = nil, out_heap = nil, depth_heap = nil, motion_heap = nil;
     id<MTLTexture> input = nil, output = nil, own_output = nil;   // own_output: private, where MetalFX writes
+    id<MTLTexture> depth = nil, motion = nil;
     id<MTLFXSpatialScaler> scaler = nil;
+    id<MTLFXTemporalScaler> temporal = nil;
+    float jitter_x = 0, jitter_y = 0;
+    bool reset = true;
     uint32_t in_w = 0, in_h = 0, out_w = 0, out_h = 0;
     bool ready = false;
     std::string problem = "not started";
@@ -55,9 +60,10 @@ struct Impl {
         }
         return (__bridge id<MTLHeap>)handle;
     }
-    id<MTLTexture> placed(id<MTLHeap> heap, uint32_t w, uint32_t h, MTLTextureUsage usage, const char* what) {
+    id<MTLTexture> placed(id<MTLHeap> heap, uint32_t w, uint32_t h, MTLTextureUsage usage, const char* what,
+                          MTLPixelFormat format = MTLPixelFormatRGBA16Float) {
         if (!heap) return nil;
-        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                       width:w
                                                                                      height:h
                                                                                   mipmapped:NO];
@@ -108,8 +114,9 @@ void Spatial::shutdown() {
         [cb waitUntilCompleted];
     }
     m.scaler = nil;
-    m.input = m.output = m.own_output = nil;
-    m.in_heap = m.out_heap = nil;
+    m.temporal = nil;
+    m.input = m.output = m.own_output = m.depth = m.motion = nil;
+    m.in_heap = m.out_heap = m.depth_heap = m.motion_heap = nil;
     m.event = nil;
     m.queue = nil;
     m.mtl = nil;
@@ -137,15 +144,23 @@ bool Spatial::can_export(VkFormat format, VkImageUsageFlags usage) const {
 }
 
 bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkDeviceMemory output, uint32_t out_w,
-                         uint32_t out_h, bool hdr) {
+                         uint32_t out_h, bool hdr, VkDeviceMemory depth, VkDeviceMemory motion) {
     Impl& m = *impl_;
     m.ready = false;
     if (!m.timeline) return false;
+    const bool temporal = depth != VK_NULL_HANDLE && motion != VK_NULL_HANDLE;
     if (@available(macOS 13.0, *)) {
         @autoreleasepool {
+            m.scaler = nil;
+            m.temporal = nil;
             m.in_heap = m.heap_of(input);
             m.out_heap = m.heap_of(output);
             if (!m.in_heap || !m.out_heap) return m.problem = "the images' memory gave no Metal heap", false;
+            if (temporal) {
+                m.depth_heap = m.heap_of(depth);
+                m.motion_heap = m.heap_of(motion);
+                if (!m.depth_heap || !m.motion_heap) return m.problem = "the depth's or motion's memory gave no Metal heap", false;
+            }
             if (!m.mtl) {
                 m.mtl = m.in_heap.device;
                 printf("[metalfx] Metal device: %s\n", m.mtl.name.UTF8String);
@@ -154,19 +169,46 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
                 m.event = [m.mtl newSharedEvent];
                 if (!m.queue || !m.event) return m.problem = "no Metal queue or shared event", false;
             }
-            MTLFXSpatialScalerDescriptor* d = [MTLFXSpatialScalerDescriptor new];
-            d.inputWidth = in_w;
-            d.inputHeight = in_h;
-            d.outputWidth = out_w;
-            d.outputHeight = out_h;
-            d.colorTextureFormat = MTLPixelFormatRGBA16Float;
-            d.outputTextureFormat = MTLPixelFormatRGBA16Float;
-            d.colorProcessingMode =
-                hdr ? MTLFXSpatialScalerColorProcessingModeHDR : MTLFXSpatialScalerColorProcessingModePerceptual;
-            m.scaler = [d newSpatialScalerWithDevice:m.mtl];
-            if (!m.scaler) return m.problem = "MetalFX made no spatial scaler", false;
-            m.input = m.placed(m.in_heap, in_w, in_h,
-                               m.scaler.colorTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget,
+            MTLTextureUsage color_use = 0, out_use = 0;
+            if (temporal) {
+                if (![MTLFXTemporalScalerDescriptor supportsDevice:m.mtl])
+                    return m.problem = "this GPU has no MetalFX temporal upscaler", false;
+                MTLFXTemporalScalerDescriptor* d = [MTLFXTemporalScalerDescriptor new];
+                d.inputWidth = in_w;
+                d.inputHeight = in_h;
+                d.outputWidth = out_w;
+                d.outputHeight = out_h;
+                d.colorTextureFormat = MTLPixelFormatRGBA16Float;
+                d.depthTextureFormat = MTLPixelFormatDepth32Float;
+                d.motionTextureFormat = MTLPixelFormatRG16Float;
+                d.outputTextureFormat = MTLPixelFormatRGBA16Float;
+                d.autoExposureEnabled = hdr;   // (HDR lighting: colours above 1)
+                m.temporal = [d newTemporalScalerWithDevice:m.mtl];
+                if (!m.temporal) return m.problem = "MetalFX made no temporal scaler", false;
+                color_use = m.temporal.colorTextureUsage;
+                out_use = m.temporal.outputTextureUsage;
+                m.depth = m.placed(m.depth_heap, in_w, in_h, m.temporal.depthTextureUsage | MTLTextureUsageShaderRead,
+                                   "depth", MTLPixelFormatDepth32Float);
+                m.motion = m.placed(m.motion_heap, in_w, in_h,
+                                    m.temporal.motionTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget,
+                                    "motion", MTLPixelFormatRG16Float);
+                if (!m.depth || !m.motion) return m.problem = "no Metal texture over the depth or motion", false;
+            } else {
+                MTLFXSpatialScalerDescriptor* d = [MTLFXSpatialScalerDescriptor new];
+                d.inputWidth = in_w;
+                d.inputHeight = in_h;
+                d.outputWidth = out_w;
+                d.outputHeight = out_h;
+                d.colorTextureFormat = MTLPixelFormatRGBA16Float;
+                d.outputTextureFormat = MTLPixelFormatRGBA16Float;
+                d.colorProcessingMode =
+                    hdr ? MTLFXSpatialScalerColorProcessingModeHDR : MTLFXSpatialScalerColorProcessingModePerceptual;
+                m.scaler = [d newSpatialScalerWithDevice:m.mtl];
+                if (!m.scaler) return m.problem = "MetalFX made no spatial scaler", false;
+                color_use = m.scaler.colorTextureUsage;
+                out_use = m.scaler.outputTextureUsage;
+            }
+            m.input = m.placed(m.in_heap, in_w, in_h, color_use | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget,
                                "input");
             m.output = m.placed(m.out_heap, out_w, out_h, MTLTextureUsageShaderRead, "output");
             if (!m.input || !m.output) return m.problem = "no Metal texture over the images' memory", false;
@@ -175,13 +217,15 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
                                                                                           height:out_h
                                                                                        mipmapped:NO];
             od.storageMode = MTLStorageModePrivate;
-            od.usage = m.scaler.outputTextureUsage | MTLTextureUsageShaderRead;
+            od.usage = out_use | MTLTextureUsageShaderRead;
             m.own_output = [m.mtl newTextureWithDescriptor:od];
             if (!m.own_output) return m.problem = "no texture for MetalFX's output", false;
             m.in_w = in_w, m.in_h = in_h, m.out_w = out_w, m.out_h = out_h;
+            m.reset = true;
             m.ready = true;
             m.problem.clear();
-            printf("[metalfx] spatial upscale %ux%u -> %ux%u (%s)\n", in_w, in_h, out_w, out_h, hdr ? "HDR" : "perceptual");
+            printf("[metalfx] %s upscale %ux%u -> %ux%u (%s)\n", temporal ? "temporal" : "spatial", in_w, in_h, out_w,
+                   out_h, hdr ? "HDR" : "perceptual");
             return true;
         }
     }
@@ -189,6 +233,12 @@ bool Spatial::set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkD
 }
 
 bool Spatial::ready() const { return impl_->ready; }
+bool Spatial::temporal() const { return impl_->temporal != nil; }
+
+void Spatial::set_frame(float jitter_x, float jitter_y, bool reset) {
+    impl_->jitter_x = jitter_x, impl_->jitter_y = jitter_y;
+    if (reset) impl_->reset = true;
+}
 VkSemaphore Spatial::semaphore() const { return impl_->timeline; }
 const std::string& Spatial::problem() const { return impl_->problem; }
 
@@ -207,13 +257,42 @@ void Spatial::encode(uint64_t wait_value, uint64_t signal_value) {
         @autoreleasepool {
             id<MTLCommandBuffer> cb = m->ready ? [m->queue commandBuffer] : nil;
             if (cb) {
-                cb.label = @"MetalFX spatial upscale";
                 [cb encodeWaitForEvent:m->event value:wait_value];
-                m->scaler.colorTexture = m->input;
-                m->scaler.outputTexture = m->own_output;
-                m->scaler.inputContentWidth = m->in_w;
-                m->scaler.inputContentHeight = m->in_h;
-                [m->scaler encodeToCommandBuffer:cb];
+                if (m->temporal) {
+                    cb.label = @"MetalFX temporal upscale";
+                    // (SR2_MFX_JITTER=sx,sy and SR2_MFX_MOTION=sx,sy: signs or scales to try, 1,1 as for DLSS)
+                    static float js[2] = {1, 1}, ms[2] = {1, 1};
+                    static bool parsed = false;
+                    if (!parsed) {
+                        parsed = true;
+                        if (const char* e = getenv("SR2_MFX_JITTER")) sscanf(e, "%f,%f", &js[0], &js[1]);
+                        if (const char* e = getenv("SR2_MFX_MOTION")) sscanf(e, "%f,%f", &ms[0], &ms[1]);
+                        if (js[0] != 1 || js[1] != 1 || ms[0] != 1 || ms[1] != 1)
+                            printf("[metalfx] jitter x%g,%g, motion x%g,%g\n", js[0], js[1], ms[0], ms[1]);
+                    }
+                    id<MTLFXTemporalScaler> t = m->temporal;
+                    t.colorTexture = m->input;
+                    t.depthTexture = m->depth;
+                    t.motionTexture = m->motion;
+                    t.outputTexture = m->own_output;
+                    t.inputContentWidth = m->in_w;
+                    t.inputContentHeight = m->in_h;
+                    t.jitterOffsetX = m->jitter_x * js[0];
+                    t.jitterOffsetY = m->jitter_y * js[1];
+                    t.motionVectorScaleX = ms[0];
+                    t.motionVectorScaleY = ms[1];
+                    t.depthReversed = YES;   // (reverse Z: 0 is the far end)
+                    t.reset = m->reset;
+                    m->reset = false;
+                    [t encodeToCommandBuffer:cb];
+                } else {
+                    cb.label = @"MetalFX spatial upscale";
+                    m->scaler.colorTexture = m->input;
+                    m->scaler.outputTexture = m->own_output;
+                    m->scaler.inputContentWidth = m->in_w;
+                    m->scaler.inputContentHeight = m->in_h;
+                    [m->scaler encodeToCommandBuffer:cb];
+                }
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
                 [blit copyFromTexture:m->own_output toTexture:m->output];
                 [blit endEncoding];

@@ -1,4 +1,6 @@
-// Apple MetalFX's spatial upscaler for the 3D image (macOS only; SR2_METALFX).
+// Apple MetalFX's spatial upscaler for the 3D image (macOS only; SR2_METALFX),
+// or its temporal one (SR2_METALFX_TEMPORAL=1: also the depth and the motion
+// vectors, the image shifted by a different sub-pixel amount each frame).
 // The Vulkan driver (KosmicKrisp) keeps every image in a Metal heap, and
 // VK_EXT_external_memory_metal hands that heap out: Metal textures placed at its
 // start see the same pixels. The frame is submitted in two parts around the
@@ -37,9 +39,16 @@ public:
     // The images to share: input (the 3D image, RGBA16F) and output (the
     // upscaled image, RGBA16F), each alone in memory exported as a Metal heap
     // (dedicated allocation). hdr: colours above 1 (HDR lighting)
+    // Temporal: depth (D32_SFLOAT) and motion vectors (RG16F, pixels to where
+    // each surface was in the previous image), each alone in its memory too
     bool set_images(VkDeviceMemory input, uint32_t in_w, uint32_t in_h, VkDeviceMemory output, uint32_t out_w,
-                    uint32_t out_h, bool hdr);
+                    uint32_t out_h, bool hdr, VkDeviceMemory depth = VK_NULL_HANDLE,
+                    VkDeviceMemory motion = VK_NULL_HANDLE);
     bool ready() const;
+    bool temporal() const;
+    // Temporal, before encode: this image's sub-pixel shift (pixels, as the
+    // viewport was moved), and whether the images before it are to be forgotten
+    void set_frame(float jitter_x, float jitter_y, bool reset);
     // Whether this GPU and driver can export an image of this format and usage
     bool can_export(VkFormat format, VkImageUsageFlags usage) const;
     // After the submission that signals the semaphore at wait_value: the Metal work

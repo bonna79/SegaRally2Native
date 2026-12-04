@@ -131,9 +131,16 @@ public:
     std::string worst_gpu_frame();
     // Contrast adaptive sharpening of the 3D image: 0 = off, 1 = strongest
     void set_sharpen(float amount) { sharpen_ = amount; }
+    float compose_sharpen() const;
     // FXAA over the finished 3D image (compose.frag): cheap edge smoothing for cards without DLAA
     void set_fxaa(bool on) { fxaa_ = on; }
+#ifdef __APPLE__
+    // (nor with MetalFX's temporal upscaler: it smooths the edges itself, and
+    // FXAA over its picture only blurred the textures)
+    bool fxaa() const { return fxaa_ && !dlaa_.ready() && !(mfx_temporal_ && mfx_); }
+#else
     bool fxaa() const { return fxaa_ && !dlaa_.ready(); }
+#endif
     // Sun shadows (not in the original): the game world casts shadows along
     // the game's own light direction; 0 = off, 1 = default strength
     void set_shadows(float strength) { shadow_strength_ = strength; }
@@ -451,7 +458,12 @@ private:
     Image mfx_out_;
     uint64_t mfx_value_ = 0;   // the timeline semaphore's last value
     int mfx_frames_ = 0;
-    bool create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage);
+    bool create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage,
+                             VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT);
+    // SR2_METALFX_TEMPORAL=1: MetalFX's temporal upscaler, with the image
+    // jittered and motion vectors as for DLAA, and the depth copied into mfx_depth_
+    bool mfx_temporal_ = false;
+    Image mfx_depth_;
     void record_metalfx(Frame& f, VkCommandBuffer frame_cmd);
 #endif
 };

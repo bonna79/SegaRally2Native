@@ -75,6 +75,9 @@ struct Options {
                                      // objects (spectators, cameramen, signs, cones...) are put in the
                                      // scene from; the arcade's is 100 (game_hooks.cpp)
     bool sharpen = true;             // --no-sharpen: no sharpening of the 3D image
+#ifdef __APPLE__
+    int sharpen_level = 2;           // (settings.ini) SHARPEN's strength: 1 LOW, 2 MEDIUM, 3 HIGH
+#endif
     bool soft = true;                // --no-soft: hard edges where translucent effects meet geometry
     bool shadows = true;             // --no-shadows: no sun shadows
     bool car_probes = true;          // --no-car-probes: the cars do not darken in the shade (CAR LIGHT PROBES off)

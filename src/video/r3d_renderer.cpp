@@ -249,11 +249,18 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
             float pct = float(atof(e));
             pct = pct <= 1.0f ? 75.0f : std::clamp(pct, 34.0f, 100.0f);
             upscale_ = 100.0f / pct;
-            printf("[metalfx] the 3D drawn at %.0f%% of the size shown, then MetalFX's spatial upscaler\n", pct);
+            // SR2_METALFX_TEMPORAL=1: the temporal upscaler (jittered image,
+            // depth, motion vectors: as for DLAA), on trial
+            const char* t = getenv("SR2_METALFX_TEMPORAL");
+            mfx_temporal_ = t && strcmp(t, "0") != 0;
+            if (mfx_temporal_) jitter_phases_ = uint32_t(8.0f * upscale_ * upscale_ + 0.5f);
+            printf("[metalfx] the 3D drawn at %.0f%% of the size shown, then MetalFX's %s upscaler\n", pct,
+                   mfx_temporal_ ? "temporal" : "spatial");
         }
-        if (upscale_ == 1.0f) {
+        if (upscale_ == 1.0f && !mfx_temporal_) {   // (the temporal one at 100%: its edge smoothing alone)
             delete mfx_;
             mfx_ = nullptr;
+            mfx_temporal_ = false;
         }
     }
 #endif
@@ -265,6 +272,13 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
     samples_ = VK_SAMPLE_COUNT_1_BIT;
     for (int s = 2; s <= std::min(msaa, 8); s *= 2)
         if (counts & s) samples_ = VkSampleCountFlagBits(s);
+#ifdef __APPLE__
+    if (mfx_temporal_ && samples_ != VK_SAMPLE_COUNT_1_BIT) {   // (its depth is copied: one sample)
+        printf("[metalfx] temporal upscaler not with MSAA: the spatial one\n");
+        mfx_temporal_ = false;
+        jitter_phases_ = 8;
+    }
+#endif
 
     const VkImageUsageFlags sampled = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (!create_image(texture_ram_, 2048, 2048, VK_FORMAT_R16_UINT, sampled, VK_IMAGE_ASPECT_COLOR_BIT)) return false;
@@ -796,7 +810,11 @@ bool R3DRenderer::create_pipelines() {
     VkShaderModule alpha_fs = vk_->shader_module(spv_alpha_taa_frag, sizeof(spv_alpha_taa_frag));
     VkShaderModule probe_fs = rt_.ready() ? vk_->shader_module(spv_car_probe_rt_frag, sizeof(spv_car_probe_rt_frag))
                                           : vk_->shader_module(spv_car_probe_frag, sizeof(spv_car_probe_frag));
+#ifdef __APPLE__
+    bool motion = motion_pass_ = dlaa_.ready() || mfx_temporal_;
+#else
     bool motion = motion_pass_ = dlaa_.ready();
+#endif
     // The world: 3D geometry into the HDR image, with the motion and glow slots
     PipelineDesc world{.vs = r3d_vs, .fs = r3d_fs, .layout = r3d_layout_, .color = VK_FORMAT_R16G16B16A16_SFLOAT,
                        .depth = true, .depth_write = true, .vertex_input = true, .samples = samples_,
@@ -910,6 +928,7 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     vkDeviceWaitIdle(dev_);
 #ifdef __APPLE__
     destroy_image(mfx_out_);
+    destroy_image(mfx_depth_);
 #endif
     destroy_image(color_);
     destroy_image(color_ms_);
@@ -1006,9 +1025,22 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
         vkUpdateDescriptorSets(dev_, 1, &dw, 0, nullptr);
     }
     if (dlaa) {
+#ifdef __APPLE__
+        // MetalFX temporal: the motion vectors and a copy of the depth shared
+        // with Metal; no DLAA image
+        if (mfx_temporal_) {
+            create_shared_image(motion_, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                VK_FORMAT_R16G16_SFLOAT);
+            create_shared_image(mfx_depth_, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                VK_FORMAT_D32_SFLOAT);
+        } else
+#endif
         create_image(motion_, w, h, VK_FORMAT_R16G16_SFLOAT,
                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         // (transfer: NGX clears it itself, VUID-vkCmdClearColorImage-image-00002)
+#ifdef __APPLE__
+        if (!mfx_temporal_)
+#endif
         create_image(dlaa_out_, up_w, up_h, VK_FORMAT_R16G16B16A16_SFLOAT,
                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1086,8 +1118,12 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     // the 2D shows through) from the 3D image itself
     if (mfx_) {
         if (color_.memory && create_shared_image(mfx_out_, up_w, up_h, VK_IMAGE_USAGE_SAMPLED_BIT) &&
-            mfx_->set_images(color_.memory, w, h, mfx_out_.memory, up_w, up_h, hdr_)) {
-            bind_scene_image(mfx_out_.view, color_.alpha_view);
+            (!mfx_temporal_ || (motion_.memory && mfx_depth_.memory)) &&
+            mfx_->set_images(color_.memory, w, h, mfx_out_.memory, up_w, up_h, hdr_,
+                             mfx_temporal_ ? mfx_depth_.memory : VK_NULL_HANDLE,
+                             mfx_temporal_ ? motion_.memory : VK_NULL_HANDLE)) {
+            // (temporal: the alpha over time, as with DLAA: record_alpha)
+            bind_scene_image(mfx_out_.view, mfx_temporal_ ? alpha_out_.view : color_.alpha_view);
         } else {   // the plain image from the next frame on, at the full size
             printf("[metalfx] off: %s\n", mfx_->problem().c_str());
             vkDeviceWaitIdle(dev_);
@@ -1096,6 +1132,7 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
             mfx_ = nullptr;
             destroy_image(mfx_out_);
             upscale_ = 1.0f;
+            if (mfx_temporal_) bind_scene_image(color_.view, alpha_out_.view);   // (still jittered: its alpha over time)
         }
     }
 #endif
@@ -2534,6 +2571,16 @@ bool R3DRenderer::sr2_between_screens() const {
     return !scene_ || std::none_of(scene_->viewports.begin(), scene_->viewports.end(), [](const R3DViewport& v) { return v.world; });
 }
 
+// SHARPEN's strength (0.5 when on); SR2_SHARPEN=N (0 to 1): another, to try
+// (macOS: with MetalFX's temporal upscaler)
+float R3DRenderer::compose_sharpen() const {
+#ifdef __APPLE__
+    static const char* e = getenv("SR2_SHARPEN");
+    if (e) return std::clamp(float(atof(e)), 0.0f, 1.0f);
+#endif
+    return sharpen_;
+}
+
 R3DRenderer::ComposePush R3DRenderer::compose_push(const Frame& f) const {
     static_assert(sizeof(ComposePush) == 112, "compose.frag push constant block");
     const VkExtent2D extent = f.extent;
@@ -2543,7 +2590,7 @@ R3DRenderer::ComposePush R3DRenderer::compose_push(const Frame& f) const {
     const bool sr2_on = sr2_hud_on();
     ComposePush pc{.scale = {lay.view_w * lay.scale * lay.px_aspect / W, SCREEN_H * lay.scale / H},
                    .offset = {lay.ox / W, lay.oy / H},
-                   .sharpen = {sharpen_, fxaa() ? 1.0f : 0.0f},
+                   .sharpen = {compose_sharpen(), fxaa() ? 1.0f : 0.0f},
                    .window = {W, H},
                    .layer2d = {lay.game_x0 / lay.view_w, SCREEN_W / lay.view_w},
                    .filter2d = {smooth_2d_ ? 1.0f : 0.0f, lay.scale},
@@ -2812,8 +2859,13 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     // about 1440x810 pixels (75% at 1080p, an M2 Pro's steady 60 Hz), and
     // scaled up; the menus and the HUD stay at the window's resolution.
     // SR2_FULL_SCALE=1 draws it at the full size
+    // (and so does MetalFX's temporal upscaler at NATIVE, 100%: the faster Macs)
     static const bool full_scale = getenv("SR2_FULL_SCALE") != nullptr;
-    if (supersample_ == 1.0f && !full_scale) {
+    bool native_mfx = false;
+#ifdef __APPLE__
+    native_mfx = mfx_temporal_ && mfx_ && upscale_ == 1.0f;
+#endif
+    if (supersample_ == 1.0f && !full_scale && !native_mfx) {
         constexpr float BUDGET = 1440.0f * 810.0f;
         float pixels = f.lay.view_w * f.lay.scale * f.lay.px_aspect * SCREEN_H * f.lay.scale;
         if (pixels > BUDGET * 1.05f) scale3d = std::sqrt(BUDGET / pixels);
@@ -2899,7 +2951,11 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
     // (Halton 2,3 over 8 phases; when DLSS upscales 8 for each pixel it makes:
     // jitter_phases_) so it can gather detail between pixels
     float jitter_x = 0, jitter_y = 0, alpha_seed = 0;
+#ifdef __APPLE__
+    if (dlaa_.ready() || (mfx_temporal_ && mfx_)) {
+#else
     if (dlaa_.ready()) {
+#endif
         auto halton = [](uint32_t i, uint32_t base) {
             float digit = 1, r = 0;
             for (; i; i /= base) {
@@ -2937,6 +2993,7 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
         record_metalfx(f, frame_cmd);
         cmd = f.cmd;   // the frame's second part
     }
+    if (mfx_temporal_ && alpha_out_.image) record_alpha(f);   // (the jittered alpha over time, as with DLAA)
 #endif
     record_dlaa(f);
     if (gpu_times_) gpu_time_mark(cmd, GPU_DLAA);
@@ -3080,6 +3137,7 @@ void R3DRenderer::shutdown() {
         mfx_ = nullptr;
     }
     destroy_image(mfx_out_);
+    destroy_image(mfx_depth_);
 #endif
     rt_.shutdown();
     if (gpu_times_) vkDestroyQueryPool(dev_, gpu_times_, nullptr);
@@ -3096,13 +3154,13 @@ void R3DRenderer::shutdown() {
 
 #ifdef __APPLE__
 // An image alone in memory that Metal can see (exported as a Metal heap: metalfx_bridge.h)
-bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkFormat format) {
     VkExternalMemoryImageCreateInfo ei{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
     ei.handleTypes = metalfx::HANDLE_TYPE_MTLHEAP;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.pNext = &ei;
     ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    ii.format = format;
     ii.extent = {w, h, 1};
     ii.mipLevels = ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -3130,7 +3188,8 @@ bool R3DRenderer::create_shared_image(Image& img, uint32_t w, uint32_t h, VkImag
     vi.image = img.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = ii.format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    const VkImageAspectFlags aspect = format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange = {aspect, 0, 1, 0, 1};
     vkCreateImageView(dev_, &vi, nullptr, &img.view);
     img.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     img.w = w;
@@ -3145,6 +3204,20 @@ void R3DRenderer::record_metalfx(Frame& f, VkCommandBuffer frame_cmd) {
     if (mfx_out_.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         transition(f.cmd, mfx_out_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     transition(f.cmd, color_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (mfx_->temporal()) {   // the motion vectors, and the depth copied where Metal sees it
+        transition(f.cmd, motion_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(f.cmd, depth_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        mfx_depth_.layout = VK_IMAGE_LAYOUT_UNDEFINED;   // fully rewritten
+        transition(f.cmd, mfx_depth_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        VkImageCopy c{};
+        c.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        c.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        c.extent = {f.full_w, f.full_h, 1};
+        vkCmdCopyImage(f.cmd, depth_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mfx_depth_.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        transition(f.cmd, mfx_depth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        mfx_->set_frame(f.jitter_x, f.jitter_y, !alpha_history_valid_);
+    }
     uint64_t wait = ++mfx_value_, signal = ++mfx_value_;
     vk_->submit_prelude(mfx_->semaphore(), wait, signal);
     f.cmd = frame_cmd;

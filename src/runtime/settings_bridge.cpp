@@ -32,6 +32,9 @@ void options_from_settings(Options& o, const FrontendSettings& ini) {
     o.dust = ini.dust;
     o.object_distance = ini.object_distance;
     o.sharpen = ini.sharpen;
+#ifdef __APPLE__
+    o.sharpen_level = ini.sharpen_level;
+#endif
     o.classic_hud = !ini.hd_hud;
     o.classic_liveries = !ini.hd_liveries;
     o.arcade = ini.experience == 1;
@@ -82,6 +85,9 @@ void settings_from_options(FrontendSettings& s, const Options& o) {
     s.dust = o.dust;
     s.object_distance = std::clamp((o.object_distance + 25) / 50 * 50, 100, 250);
     s.sharpen = o.sharpen;
+#ifdef __APPLE__
+    s.sharpen_level = o.sharpen_level;
+#endif
     s.hd_hud = !o.classic_hud;
     s.hd_liveries = !o.classic_liveries;
     if (o.difficulty >= 0) s.difficulty = o.difficulty;
