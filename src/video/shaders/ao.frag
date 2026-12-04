@@ -110,17 +110,9 @@ vec4 traced_open(vec3 p, vec3 n, float noise) {
 #endif
 
 layout(location = 0) out vec4 out_ao;
-#ifdef PORTABILITY
-// The depth this texel is taken at, as it is: ao_apply.frag reads it from
-// this small image instead of every other pixel of the full-size one
-layout(location = 1) out float out_depth;
-#endif
 
 void main() {
     vec2 frag = floor(gl_FragCoord.xy) * 2.0 + 0.5;   // in full-size pixels
-#ifdef PORTABILITY
-    out_depth = texelFetch(depth_tex, ivec2(frag), 0).r;
-#endif
     vec3 p = ao_view_pos(frag);
     if (p.z >= 0.0) {   // no 3D here (2D backdrop)
         out_ao = vec4(0.0, 0.0, 0.0, 1.0);

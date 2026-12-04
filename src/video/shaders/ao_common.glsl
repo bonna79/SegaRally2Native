@@ -3,9 +3,6 @@
 
 layout(set = 0, binding = 0) uniform sampler2D depth_tex;   // reverse Z: near / -z_view, 0 = nothing
 layout(set = 0, binding = 1) uniform sampler2D ao_tex;      // raw occlusion in a, bounced light in rgb (ao.frag)
-#ifdef PORTABILITY
-layout(set = 0, binding = 2) uniform sampler2D ao_depth_tex;   // depth_tex where each texel of ao_tex was taken (ao.frag)
-#endif
 
 layout(push_constant) uniform AmbientOcclusion {
     vec4 proj;     // world viewport projection: x scale, y scale, x offset, y offset (as drawn)
@@ -15,7 +12,7 @@ layout(push_constant) uniform AmbientOcclusion {
                    // w: 1 = traced on the left half only (LW_RTSPLIT)
     vec4 gi;       // global illumination (traced): x strength (0 = off; negative: shown alone, for looking at it),
                    // y rays per pixel, z their reach (view units), w a turn of the rays (0: the same in every image)
-    vec4 light;    // x: the world's ambient light; y (PORTABILITY): 1 = smoothed as before, from depth_tex (SR2_AO_BEFORE)
+    vec4 light;    // x: the world's ambient light
 } ao;
 
 const float AO_NEAR = 1e-3;   // r3d_scene.cpp projection
